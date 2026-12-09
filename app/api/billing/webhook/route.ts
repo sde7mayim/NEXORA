@@ -12,20 +12,66 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid webhook signature" }, { status: 400 });
     }
 
-    const event = JSON.parse(rawBody);
-    const eventId = event.id || event.payload?.payment?.entity?.id || `evt_${Date.now()}`;
+    let event: Record<string, any>;
+    try {
+      event = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON webhook payload" }, { status: 400 });
+    }
 
-    // 2. Idempotency Check (prevent duplicate processing on retried webhooks)
-    const isNew = BillingService.markEventProcessed(eventId);
-    if (!isNew) {
+    if (!event || typeof event !== "object" || Array.isArray(event) || typeof event.event !== "string" || !event.event.trim()) {
+      return NextResponse.json({ error: "Invalid webhook event payload structure" }, { status: 400 });
+    }
+
+    const headerEventId = req.headers.get("x-razorpay-event-id");
+    const eventId =
+      headerEventId ||
+      event.id ||
+      event.payload?.payment?.entity?.id ||
+      event.payload?.subscription?.entity?.id;
+
+    if (!eventId || typeof eventId !== "string" || !eventId.trim()) {
+      return NextResponse.json(
+        { error: "Missing deterministic webhook event ID" },
+        { status: 400 }
+      );
+    }
+
+    // 2. Durable Cross-Instance Idempotency Claim (lease-backed in Supabase webhook_events)
+    const cleanEventId = eventId.trim();
+    const claim = await BillingService.recordWebhookEventDurable({
+      eventId: cleanEventId,
+      eventType: event.event.trim(),
+      payload: event,
+    });
+
+    if (claim.status === "already_completed") {
       return NextResponse.json({ message: "Event already processed" }, { status: 200 });
     }
 
-    // 3. Process Event (e.g. subscription.charged, payment.captured)
-    const eventType = event.event;
-    console.log(`[Billing Webhook] Verified event: ${eventType} (${eventId})`);
+    if (claim.status === "in_flight") {
+      return NextResponse.json(
+        { error: "Event currently processing on another worker", code: "WEBHOOK_IN_FLIGHT" },
+        { status: 409 }
+      );
+    }
 
-    return NextResponse.json({ status: "success", received: true }, { status: 200 });
+    // 3. Process Event transactionally (on failure mark 'failed' so provider retries reclaim safely)
+    const eventType = event.event.trim();
+    try {
+      const normalizedEvent = { ...event, id: cleanEventId };
+      const outcome = await BillingService.processWebhookEvent(normalizedEvent);
+      await BillingService.finalizeWebhookEvent(cleanEventId, true);
+      console.log(`[Billing Webhook] Verified event: ${eventType} (${cleanEventId}) -> ${outcome.action}`);
+      return NextResponse.json({ status: "success", received: true, action: outcome.action }, { status: 200 });
+    } catch (procErr) {
+      await BillingService.finalizeWebhookEvent(
+        cleanEventId,
+        false,
+        (procErr as Error)?.message || "Processing error"
+      );
+      throw procErr;
+    }
   } catch (err) {
     console.error("[Billing Webhook] Error:", err);
     return NextResponse.json(

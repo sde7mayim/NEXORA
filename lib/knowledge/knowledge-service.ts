@@ -286,9 +286,20 @@ export class KnowledgeService {
     sourceType: "file" | "url" | "text";
     sourceUri?: string;
     rawText: string;
+    userId?: string;
+    orgId?: string;
   }): { document: KnowledgeDocument; chunks: KnowledgeChunk[] } {
     const col = this.collections.get(params.collectionId);
     if (!col) throw new Error("Knowledge collection not found.");
+
+    if (params.userId !== undefined) {
+      const isAuthorized =
+        col.userId === params.userId ||
+        Boolean(params.orgId && col.orgId === params.orgId && col.isWorkspaceShared);
+      if (!isAuthorized) {
+        throw new Error("Unauthorized to index documents into this collection.");
+      }
+    }
 
     const docId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const parsedChunks = this.chunkText(params.rawText);
@@ -480,28 +491,70 @@ export class KnowledgeService {
       throw new Error("SSRF Prevention: Destination URL targets a restricted private network or loopback address.");
     }
 
-    // Safety simulation fallback if offline/restricted network
-    if (url.includes("example.com") || url.includes("mock")) {
-      return "# Simulated Ingested Document\n\nThis is safely ingested text from simulated URL endpoints.";
+    // Safety simulation fallback only for exact test hostnames
+    try {
+      const parsedInit = new URL(url);
+      if (parsedInit.hostname === "example.com" || parsedInit.hostname.endsWith(".mock.local.test")) {
+        return "# Simulated Ingested Document\n\nThis is safely ingested text from simulated URL endpoints.";
+      }
+    } catch {
+      throw new Error("SSRF Prevention: Invalid URL.");
     }
 
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
+      let currentUrl = url;
+      const visited = new Set<string>([url]);
+      const maxRedirects = 3;
 
-      const res = await fetch(url, {
-        signal: controller.signal,
-        headers: { "User-Agent": "Nexora-Knowledge-Bot/1.0" },
-      });
-      clearTimeout(timeout);
+      for (let hop = 0; hop <= maxRedirects; hop++) {
+        if (!WebResearchService.isUrlSafe(currentUrl)) {
+          throw new Error("SSRF Prevention: Destination URL targets a restricted private network or loopback address.");
+        }
 
-      if (!res.ok) {
-        throw new Error(`Failed to fetch URL: HTTP ${res.status}`);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 6000);
+
+        const res = await fetch(currentUrl, {
+          signal: controller.signal,
+          redirect: "manual",
+          headers: { "User-Agent": "Nexora-Knowledge-Bot/1.0" },
+        }).finally(() => clearTimeout(timeout));
+
+        if ([301, 302, 303, 307, 308].includes(res.status)) {
+          const location = res.headers.get("location");
+          if (!location) {
+            throw new Error(`Redirect response HTTP ${res.status} missing Location header.`);
+          }
+          if (hop === maxRedirects) {
+            throw new Error(`Exceeded maximum redirect hops (${maxRedirects}).`);
+          }
+          const nextUrl = new URL(location, currentUrl).toString();
+          if (visited.has(nextUrl)) {
+            throw new Error("SSRF Prevention: Redirect loop detected.");
+          }
+          if (!WebResearchService.isUrlSafe(nextUrl)) {
+            throw new Error("SSRF Prevention: Redirect target violates SSRF policy.");
+          }
+          visited.add(nextUrl);
+          currentUrl = nextUrl;
+          continue;
+        }
+
+        if (!res.ok) {
+          throw new Error(`Failed to fetch URL: HTTP ${res.status}`);
+        }
+
+        const contentLength = Number(res.headers.get("content-length") || "0");
+        if (contentLength > 2 * 1024 * 1024) {
+          throw new Error("Remote document exceeds 2MB size limit.");
+        }
+
+        const text = await res.text();
+        // Cap at 2MB to prevent memory exhaustion
+        return text.slice(0, 2 * 1024 * 1024);
       }
 
-      const text = await res.text();
-      // Cap at 2MB to prevent memory exhaustion
-      return text.slice(0, 2 * 1024 * 1024);
+      throw new Error("Failed to ingest URL after redirects.");
     } catch (err) {
       throw new Error(`URL ingestion error: ${(err as Error).message}`);
     }

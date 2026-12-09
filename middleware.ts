@@ -44,8 +44,9 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  const rememberedAccount = request.cookies.get("nexora_remembered_account")?.value;
-  const isAuthenticated = Boolean(user || rememberedAccount);
+  // Strictly require a verified Supabase user session for authentication.
+  // The raw 'nexora_remembered_account' cookie is purely a client-side email prefill hint and MUST NOT grant authentication.
+  const isAuthenticated = Boolean(user);
   const pathname = request.nextUrl.pathname;
 
   // 1. Protected application routes

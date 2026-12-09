@@ -315,15 +315,17 @@ describe("NEXORA NATIVE API PLATFORM — COMPLETE 15-POINT ACCEPTANCE VERIFICATI
 
   // 15. Dashboard create/list/revoke workflow
   it("15. Dashboard create/list/revoke workflow: developer routes enforce tenant isolation and sanitation", async () => {
-    // 1. POST /api/developer/keys
+    // 1. POST /api/developer/keys (canonical server session identity usr_dash_owner)
     const createReq = new NextRequest("http://localhost:3000/api/developer/keys", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-test-user-id": "usr_dash_owner",
+      },
       body: JSON.stringify({
         name: "Dashboard Automated Key",
         environment: "live",
         scopes: ["models:read", "chat:write"],
-        userId: "usr_dash_owner",
       }),
     });
     const createRes = await devKeysPost(createReq);
@@ -331,30 +333,39 @@ describe("NEXORA NATIVE API PLATFORM — COMPLETE 15-POINT ACCEPTANCE VERIFICATI
     const createData = await createRes.json();
     expect(createData.record.name).toBe("Dashboard Automated Key");
     expect(createData.record.keyHash).toBeUndefined(); // Never leaks hash
+    expect(createData.record.userId).toBe("usr_dash_owner");
     expect(createData.rawSecret).toBeDefined();
 
     const createdKeyId = createData.record.id;
 
-    // 2. GET /api/developer/keys (scoped to usr_dash_owner)
-    const listReq = new NextRequest("http://localhost:3000/api/developer/keys?userId=usr_dash_owner");
+    // 2. GET /api/developer/keys (scoped to authenticated usr_dash_owner)
+    const listReq = new NextRequest("http://localhost:3000/api/developer/keys", {
+      headers: { "x-test-user-id": "usr_dash_owner" },
+    });
     const listRes = await devKeysGet(listReq);
     expect(listRes.status).toBe(200);
     const listData = await listRes.json();
     expect(listData.keys.length).toBeGreaterThanOrEqual(1);
     expect(listData.keys[0].id).toBe(createdKeyId);
 
-    // 3. DELETE /api/developer/keys (unauthorized user cannot revoke)
+    // 3. DELETE /api/developer/keys (unauthorized user cannot revoke even if passing ?userId=usr_dash_owner)
     const attackerDeleteReq = new NextRequest(
-      `http://localhost:3000/api/developer/keys?id=${createdKeyId}&userId=usr_attacker`,
-      { method: "DELETE" }
+      `http://localhost:3000/api/developer/keys?id=${createdKeyId}&userId=usr_dash_owner`,
+      {
+        method: "DELETE",
+        headers: { "x-test-user-id": "usr_attacker" },
+      }
     );
     const attackerRes = await devKeysDelete(attackerDeleteReq);
     expect(attackerRes.status).toBe(404);
 
     // 4. DELETE /api/developer/keys (owner successfully revokes)
     const ownerDeleteReq = new NextRequest(
-      `http://localhost:3000/api/developer/keys?id=${createdKeyId}&userId=usr_dash_owner`,
-      { method: "DELETE" }
+      `http://localhost:3000/api/developer/keys?id=${createdKeyId}`,
+      {
+        method: "DELETE",
+        headers: { "x-test-user-id": "usr_dash_owner" },
+      }
     );
     const ownerRes = await devKeysDelete(ownerDeleteReq);
     expect(ownerRes.status).toBe(200);

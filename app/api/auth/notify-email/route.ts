@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { EmailNotificationService } from "@/lib/email/notification-service";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { getSupabaseConfig, createAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(req: NextRequest) {
   try {
@@ -21,13 +23,11 @@ export async function POST(req: NextRequest) {
           selectedPlan,
         });
 
-        // Trigger real email delivery via Supabase Auth OTP/MagicLink if key is present
+        // Trigger real email delivery via Supabase Auth OTP/MagicLink if admin key is present
         try {
-          const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dayswxpdkzzrjpjncqtt.supabase.co";
-          const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-          if (supabaseUrl && serviceKey) {
-            const { createClient } = await import("@supabase/supabase-js");
-            const supabaseAdmin = createClient(supabaseUrl, serviceKey);
+          const supaCfg = getSupabaseConfig();
+          if (supaCfg.hasUrl && !supaCfg.isPlaceholderUrl && supaCfg.hasServiceKey && supaCfg.keyFormatValid) {
+            const supabaseAdmin = createAdminClient();
             await supabaseAdmin.auth.signInWithOtp({
               email: email.toLowerCase().trim(),
               options: {
@@ -42,10 +42,18 @@ export async function POST(req: NextRequest) {
         break;
       }
       case "account_updated": {
-        if (!email) return NextResponse.json({ error: "Missing email" }, { status: 400 });
+        const auth = await resolveServerAuth(req, { requireAuth: true });
+        if (!auth.isAuthenticated || auth.errorResponse) {
+          return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const targetEmail = auth.email || email;
+        if (!targetEmail) return NextResponse.json({ error: "Missing email" }, { status: 400 });
+        if (auth.email && email && auth.email.toLowerCase().trim() !== String(email).toLowerCase().trim()) {
+          return NextResponse.json({ error: "Forbidden. Cannot send security alert for another user." }, { status: 403 });
+        }
         const clientIp = req.headers.get("x-forwarded-for") || "127.0.0.1";
         dispatched = await EmailNotificationService.sendAccountUpdatedEmail({
-          email,
+          email: targetEmail,
           name,
           updatedFields: Array.isArray(updatedFields) ? updatedFields : ["Profile & Security Preferences"],
           clientIp,
@@ -78,7 +86,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: `Notification email dispatched to ${dispatched.recipientEmail}`,
-      email: dispatched,
+      emailId: dispatched.id,
+      type: dispatched.type,
+      status: dispatched.status,
+      recipientEmail: dispatched.recipientEmail,
     });
   } catch (err) {
     return NextResponse.json(
@@ -90,6 +101,11 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true, requireAdmin: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const { searchParams } = new URL(req.url);
     const email = searchParams.get("email");
 

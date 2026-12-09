@@ -7,6 +7,7 @@ import { AudioCreativeService } from "@/lib/ai/creative/audio-service";
 import { VideoCreativeService } from "@/lib/ai/creative/video-service";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { PlanTier } from "@/lib/entitlements/types";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 const CreativeRequestSchema = z.object({
   type: z.enum(["image", "edited-image", "lyrics", "music", "voice", "transcription", "video"]),
@@ -18,13 +19,23 @@ const CreativeRequestSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    // 0. Enforce server-side authentication
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const json = await req.json();
     const parsed = CreativeRequestSchema.safeParse(json);
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid request payload", details: parsed.error }, { status: 400 });
     }
 
-    const { type, prompt = "", planTier, userId, options = {} } = parsed.data;
+    const { type, prompt = "", options = {} } = parsed.data;
+
+    // Canonical identity and server-resolved entitlement (client payload values ignored)
+    const userId = auth.userId;
+    const planTier = auth.planTier;
 
     // 1. Quota Check based on Creative Type
     let quotaType: "image" | "image-edit" | "lyrics" | "music" | "audio" | "video" = "image";
@@ -34,13 +45,27 @@ export async function POST(req: NextRequest) {
     else if (type === "voice" || type === "transcription") quotaType = "audio";
     else if (type === "video") quotaType = "video";
 
-    const quotaCheck = EntitlementEngine.checkCreativeQuota(planTier as PlanTier, quotaType, 0);
+    const trackedUsage = EntitlementEngine.getTrackedUsage(userId);
+    const currentCreativeCount = trackedUsage.creativeMonthly[quotaType] || 0;
+    const quotaCheck = EntitlementEngine.checkCreativeQuota(
+      planTier as PlanTier,
+      quotaType,
+      currentCreativeCount
+    );
     if (!quotaCheck.allowed) {
       return NextResponse.json({ error: quotaCheck.reason }, { status: 429 });
     }
 
-    // 2. Reserve Quota
-    const reservationId = await EntitlementEngine.reserveQuota(userId, "creative");
+    // 2. Atomic Quota Reservation
+    let reservationId: string;
+    try {
+      reservationId = await EntitlementEngine.reserveQuota(userId, "creative", {
+        planTier: planTier as PlanTier,
+        creativeType: quotaType,
+      });
+    } catch (quotaErr: any) {
+      return NextResponse.json({ error: quotaErr.message || "Creative quota exceeded" }, { status: 429 });
+    }
 
     let artifact = null;
 
@@ -52,6 +77,7 @@ export async function POST(req: NextRequest) {
             aspectRatio: options.aspectRatio || "1:1",
             style: options.style || "cinematic",
             seed: options.seed,
+            userId,
           });
           break;
 
@@ -65,6 +91,7 @@ export async function POST(req: NextRequest) {
             operation: options.operation || "remove-bg",
             targetBackground: options.targetBackground,
             aspectRatio: options.aspectRatio || "1:1",
+            userId,
           });
           break;
 
@@ -88,6 +115,7 @@ export async function POST(req: NextRequest) {
             isInstrumental: options.isInstrumental ?? true,
             tempoBpm: options.tempoBpm || 88,
             durationSeconds: options.durationSeconds || 24,
+            userId,
           });
           break;
 

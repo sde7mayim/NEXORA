@@ -63,7 +63,7 @@ export class ConversationDocumentStore {
     return Array.from(this.documents.values()).filter((doc) => {
       if (doc.conversationId !== conversationId) return false;
       if (!doc.isActive) return false;
-      if (userId && doc.userId && doc.userId !== userId && doc.userId !== "guest" && userId !== "guest") {
+      if (userId && doc.userId && doc.userId !== userId) {
         return false;
       }
       return true;

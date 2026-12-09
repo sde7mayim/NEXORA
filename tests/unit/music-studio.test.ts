@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LyricsCreativeService } from "@/lib/ai/creative/lyrics-service";
 import { MusicCreativeService } from "@/lib/ai/creative/music-service";
 import { CreativeDetector } from "@/lib/ai/creative/creative-detector";

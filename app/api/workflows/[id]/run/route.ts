@@ -1,21 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { WorkflowEngine } from "@/lib/workflows/workflow-engine";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const workflowId = params.id;
     const body = await req.json().catch(() => ({}));
-    const { input = {}, userId = "usr_alex", orgId = "ws-default", userPlan = "enterprise" } = body;
+    const { input = {} } = body;
 
     const runState = await WorkflowEngine.executeWorkflow({
       workflowId,
       initialInput: input,
-      userId,
-      orgId,
-      userPlan,
+      userId: auth.userId,
+      orgId: auth.orgId,
+      userPlan: (auth.planTier === "family" ? "pro" : auth.planTier) as "free" | "pro" | "enterprise",
     });
 
     return NextResponse.json({ run: runState });

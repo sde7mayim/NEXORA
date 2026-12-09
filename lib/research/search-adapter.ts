@@ -43,6 +43,62 @@ export class WebResearchService {
   private static readonly CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
   /**
+   * Checks whether a canonical IP string belongs to loopback, link-local, RFC1918, CGNAT, or internal ranges.
+   */
+  static isRestrictedIp(ip: string): boolean {
+    const clean = ip.toLowerCase().trim().replace(/^\[|\]$/g, "");
+    if (!clean) return true;
+
+    if (
+      clean === "::" ||
+      clean === "::1" ||
+      clean === "0.0.0.0" ||
+      clean.startsWith("fe80:") ||
+      clean.startsWith("fc00:") ||
+      clean.startsWith("fd") ||
+      /^ff[0-9a-f]{0,2}:/i.test(clean) ||
+      /^0+:0+:0+:0+:0+:0+:0+:[01]$/.test(clean)
+    ) {
+      return true;
+    }
+
+    // Handle IPv4-mapped IPv6 dotted (::ffff:127.0.0.1) or hex (::ffff:7f00:1)
+    const v4MappedDotted = clean.match(/^(?:::|0+:0+:0+:0+:0+:)ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+    if (v4MappedDotted) {
+      return this.isRestrictedIp(v4MappedDotted[1]);
+    }
+    const v4MappedHex = clean.match(/^(?:::|0+:0+:0+:0+:0+:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (v4MappedHex) {
+      const hi = parseInt(v4MappedHex[1], 16);
+      const lo = parseInt(v4MappedHex[2], 16);
+      const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return this.isRestrictedIp(dotted);
+    }
+
+    const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+    const match = clean.match(ipv4Regex);
+    if (match) {
+      const [o1, o2, o3] = match.slice(1).map(Number);
+      if (o1 === 0) return true; // 0.0.0.0/8 ("this network")
+      if (o1 === 10) return true; // 10.0.0.0/8 (RFC1918)
+      if (o1 === 127) return true; // 127.0.0.0/8 (loopback)
+      if (o1 === 100 && o2 >= 64 && o2 <= 127) return true; // CGNAT 100.64.0.0/10
+      if (o1 === 169 && o2 === 254) return true; // Link-local / Cloud Metadata
+      if (o1 === 172 && o2 >= 16 && o2 <= 31) return true; // 172.16.0.0/12 (RFC1918)
+      if (o1 === 192 && o2 === 0 && o3 === 0) return true; // 192.0.0.0/24 (IETF protocol)
+      if (o1 === 192 && o2 === 0 && o3 === 2) return true; // 192.0.2.0/24 (TEST-NET-1)
+      if (o1 === 192 && o2 === 168) return true; // 192.168.0.0/16 (RFC1918)
+      if (o1 === 198 && (o2 === 18 || o2 === 19)) return true; // 198.18.0.0/15 (Benchmarking)
+      if (o1 === 198 && o2 === 51 && o3 === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
+      if (o1 === 203 && o2 === 0 && o3 === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
+      if (o1 >= 224 && o1 <= 239) return true; // 224.0.0.0/4 (Multicast)
+      if (o1 >= 240) return true; // 240.0.0.0/4 (Reserved / Broadcast 255.255.255.255)
+    }
+
+    return false;
+  }
+
+  /**
    * SSRF Guardrail: checks if a URL targets prohibited private or internal networks.
    */
   static isUrlSafe(targetUrl: string): boolean {
@@ -54,40 +110,33 @@ export class WebResearchService {
         return false;
       }
 
-      const hostname = parsed.hostname.toLowerCase();
-      const cleanHost = hostname.replace(/^\[|\]$/g, "");
+      // Reject userinfo smuggling (https://trusted.com@127.0.0.1)
+      if (parsed.username || parsed.password) {
+        return false;
+      }
 
-      // Block loopbacks and internal names
+      const cleanHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+      if (!cleanHost) return false;
+
+      // Block loopbacks, cloud metadata, and internal hostnames
       if (
         cleanHost === "localhost" ||
         cleanHost.endsWith(".localhost") ||
-        cleanHost === "127.0.0.1" ||
-        cleanHost === "::1" ||
-        cleanHost === "0.0.0.0" ||
         cleanHost.endsWith(".local") ||
         cleanHost.endsWith(".internal") ||
-        cleanHost.startsWith("fe80:") ||
-        cleanHost.startsWith("fc00:") ||
-        cleanHost.startsWith("fd00:")
+        cleanHost === "metadata.google.internal" ||
+        cleanHost.includes("metadata")
       ) {
         return false;
       }
 
-      // Block IPv4 private ranges (RFC 1918 & Cloud Metadata)
-      const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-      const match = hostname.match(ipv4Regex);
-      if (match) {
-        const octets = match.slice(1).map(Number);
-        const [o1, o2] = octets;
+      // Block pure integer / hex / octal IP representations that might survive parser variations
+      if (/^(0x[0-9a-f]+|\d+)$/i.test(cleanHost)) {
+        return false;
+      }
 
-        // 10.0.0.0/8
-        if (o1 === 10) return false;
-        // 172.16.0.0/12
-        if (o1 === 172 && o2 >= 16 && o2 <= 31) return false;
-        // 192.168.0.0/16
-        if (o1 === 192 && o2 === 168) return false;
-        // 169.254.0.0/16 (Link local / AWS/GCP metadata)
-        if (o1 === 169 && o2 === 254) return false;
+      if (this.isRestrictedIp(cleanHost)) {
+        return false;
       }
 
       return true;

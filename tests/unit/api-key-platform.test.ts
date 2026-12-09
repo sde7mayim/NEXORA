@@ -799,11 +799,14 @@ describe("NEXORA NATIVE API KEY PLATFORM & VERIFICATION SUITE", () => {
     it("POST /api/developer/keys creates an API key with sanitized record (never leaks keyHash)", async () => {
       const req = new NextRequest("http://localhost:3000/api/developer/keys", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-test-user-id": "usr_portal_test",
+        },
         body: JSON.stringify({
           name: "Portal Test Key",
           environment: "test",
-          userId: "usr_portal_test",
+          userId: "usr_spoofed_ignored",
         }),
       });
 
@@ -813,14 +816,18 @@ describe("NEXORA NATIVE API KEY PLATFORM & VERIFICATION SUITE", () => {
       expect(json.record).toBeDefined();
       expect(json.record.keyHash).toBeUndefined();
       expect(json.record.keyPrefix).toBeDefined();
+      expect(json.record.userId).toBe("usr_portal_test");
       expect(json.rawSecret.startsWith("nx_test_")).toBe(true);
     });
 
-    it("GET /api/developer/keys returns only the scoped user keys", async () => {
+    it("GET /api/developer/keys returns only the authenticated user keys (ignores query ?userId=)", async () => {
       ApiKeyService.createApiKey({ name: "User A Key", userId: "usr_scoped_a" });
       ApiKeyService.createApiKey({ name: "User B Key", userId: "usr_scoped_b" });
 
-      const req = new NextRequest("http://localhost:3000/api/developer/keys?userId=usr_scoped_a");
+      // Authenticate as usr_scoped_a even if attacker passes ?userId=usr_scoped_b
+      const req = new NextRequest("http://localhost:3000/api/developer/keys?userId=usr_scoped_b", {
+        headers: { "x-test-user-id": "usr_scoped_a" },
+      });
       const res = await devKeysGet(req);
       expect(res.status).toBe(200);
 
@@ -830,13 +837,16 @@ describe("NEXORA NATIVE API KEY PLATFORM & VERIFICATION SUITE", () => {
       expect(json.keys[0].userId).toBe("usr_scoped_a");
     });
 
-    it("DELETE /api/developer/keys prevents user B from revoking user A key", async () => {
+    it("DELETE /api/developer/keys prevents user B from revoking user A key (even with spoofed ?userId=)", async () => {
       const keyA = ApiKeyService.createApiKey({ name: "Victim Key", userId: "usr_owner_a" });
 
-      // User B tries to revoke User A's key
+      // User B tries to revoke User A's key while attempting query-param impersonation
       const req = new NextRequest(
-        `http://localhost:3000/api/developer/keys?id=${keyA.record.id}&userId=usr_attacker_b`,
-        { method: "DELETE" }
+        `http://localhost:3000/api/developer/keys?id=${keyA.record.id}&userId=usr_owner_a`,
+        {
+          method: "DELETE",
+          headers: { "x-test-user-id": "usr_attacker_b" },
+        }
       );
       const res = await devKeysDelete(req);
       expect(res.status).toBe(404);
@@ -846,12 +856,15 @@ describe("NEXORA NATIVE API KEY PLATFORM & VERIFICATION SUITE", () => {
       expect(auth.valid).toBe(true);
     });
 
-    it("DELETE /api/developer/keys permits owner to revoke their own key", async () => {
+    it("DELETE /api/developer/keys permits authenticated owner to revoke their own key", async () => {
       const keyA = ApiKeyService.createApiKey({ name: "Self Revoke Key", userId: "usr_owner_a" });
 
       const req = new NextRequest(
-        `http://localhost:3000/api/developer/keys?id=${keyA.record.id}&userId=usr_owner_a`,
-        { method: "DELETE" }
+        `http://localhost:3000/api/developer/keys?id=${keyA.record.id}`,
+        {
+          method: "DELETE",
+          headers: { "x-test-user-id": "usr_owner_a" },
+        }
       );
       const res = await devKeysDelete(req);
       expect(res.status).toBe(200);

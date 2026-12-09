@@ -86,9 +86,13 @@ describe("NEXORA PERSISTENT MEDIA STORAGE & CROSS-USER ISOLATION", () => {
     expect(bobLookup.status).toBe("forbidden");
     expect(bobLookup.filePath).toBeUndefined();
 
-    // 3. Admin / System can access for moderation
-    const adminLookup = MediaStorageService.getMedia(`${artifactId}.wav`, "admin");
-    expect(adminLookup.status).toBe("found");
+    // 3. Verified moderator with explicit admin option can access; spoofed string userId="admin" alone cannot
+    const spoofAdminLookup = MediaStorageService.getMedia(`${artifactId}.wav`, "admin");
+    expect(spoofAdminLookup.status).toBe("forbidden");
+    const verifiedAdminLookup = MediaStorageService.getMedia(`${artifactId}.wav`, "usr_moderator", {
+      isAdmin: true,
+    });
+    expect(verifiedAdminLookup.status).toBe("found");
   });
 
   it("sanitizes path traversal attempts safely", async () => {

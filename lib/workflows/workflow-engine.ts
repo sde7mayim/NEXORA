@@ -193,6 +193,12 @@ export class WorkflowEngine {
   }): Promise<WorkflowRunState> {
     const wf = this.workflows.get(params.workflowId);
     if (!wf) throw new Error("Workflow not found.");
+    const isAuthorized =
+      wf.userId === params.userId ||
+      Boolean(params.orgId && wf.orgId && wf.orgId === params.orgId);
+    if (!isAuthorized) {
+      throw new Error("Unauthorized to execute this workflow.");
+    }
     if (wf.status === "disabled" || wf.status === "archived") {
       throw new Error(`Workflow is currently ${wf.status} and cannot be executed.`);
     }
@@ -226,7 +232,12 @@ export class WorkflowEngine {
   static async approveStep(
     runId: string,
     stepId: string,
-    approverRole: "owner" | "admin"
+    approverRole: "owner" | "admin",
+    actorContext?: {
+      userId?: string;
+      orgId?: string;
+      userPlan?: "free" | "pro" | "enterprise";
+    }
   ): Promise<WorkflowRunState> {
     const run = this.runs.get(runId);
     if (!run) throw new Error("Run not found.");
@@ -236,6 +247,15 @@ export class WorkflowEngine {
 
     const wf = this.workflows.get(run.workflowId);
     if (!wf) throw new Error("Workflow not found.");
+
+    if (actorContext) {
+      const targetOrgId = run.orgId || wf.orgId;
+      const sameOrg = Boolean(targetOrgId && actorContext.orgId && targetOrgId === actorContext.orgId);
+      const sameOwner = Boolean(actorContext.userId && run.userId === actorContext.userId);
+      if (!sameOrg && !sameOwner) {
+        throw new Error("Forbidden: Cross-tenant workflow approval is denied.");
+      }
+    }
 
     const step = wf.steps.find((s) => s.id === stepId);
     if (!step) throw new Error("Step not found in workflow.");
@@ -260,7 +280,7 @@ export class WorkflowEngine {
     run.pendingApprovalStepId = undefined;
 
     if (step.nextStepId) {
-      await this.advanceExecution(wf, run, step.nextStepId, "enterprise");
+      await this.advanceExecution(wf, run, step.nextStepId, actorContext?.userPlan || "free");
     } else {
       run.status = "completed";
       run.completedAt = new Date().toISOString();

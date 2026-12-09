@@ -602,6 +602,21 @@ export class ImageCreativeService {
       filterStyle = 'filter="url(#restoreFilter)"';
     }
 
+    const rawUrl = String(originalImageUrl || "").trim();
+    const isAllowedImageScheme =
+      rawUrl.startsWith("https://") ||
+      rawUrl.startsWith("http://") ||
+      rawUrl.startsWith("data:image/") ||
+      rawUrl.startsWith("/api/media/");
+    if (!isAllowedImageScheme) {
+      throw new Error("Invalid original image URL scheme.");
+    }
+    const safeImageHref = rawUrl
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
     const svgContent = `
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
         <defs>
@@ -620,7 +635,7 @@ export class ImageCreativeService {
         : `<rect width="100%" height="100%" fill="${selectedBg}" />`
       }
         <g ${filterStyle}>
-          <image href="${originalImageUrl}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" opacity="0.96" />
+          <image href="${safeImageHref}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" opacity="0.96" />
         </g>
         <g opacity="0.7" transform="translate(20, ${height - 35})">
           <rect width="220" height="24" rx="6" fill="#09090b" opacity="0.85" />

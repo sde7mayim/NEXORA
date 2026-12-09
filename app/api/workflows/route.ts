@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { WorkflowEngine } from "@/lib/workflows/workflow-engine";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const userId = searchParams.get("userId") || "usr_alex";
-    const orgId = searchParams.get("orgId") || "ws-default";
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const userId = auth.userId;
+    const orgId = auth.orgId;
 
     const workflows = WorkflowEngine.getWorkflows(userId, orgId);
     return NextResponse.json({ workflows });
@@ -16,8 +21,13 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await req.json();
-    const { name, description, steps, toolAllowlist, userId = "usr_alex", orgId = "ws-default" } = body;
+    const { name, description, steps, toolAllowlist } = body;
 
     if (!name || !steps) {
       return NextResponse.json({ error: "Missing required fields: name and steps." }, { status: 400 });
@@ -28,8 +38,8 @@ export async function POST(req: NextRequest) {
       description: description || "",
       steps,
       toolAllowlist,
-      userId,
-      orgId,
+      userId: auth.userId,
+      orgId: auth.orgId,
     });
 
     return NextResponse.json({ workflow }, { status: 201 });

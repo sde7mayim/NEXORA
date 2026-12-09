@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import { MediaStorageService } from "@/lib/ai/creative/media-storage";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { ApiKeyService } from "@/lib/developer/api-keys";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function GET(
   req: NextRequest,
@@ -14,61 +13,30 @@ export async function GET(
       return NextResponse.json({ error: "Media identifier is required." }, { status: 400 });
     }
 
-    // 1. Resolve requester identity
-    let requesterUserId: string | null = null;
-
-    // Check Supabase Auth session first
-    try {
-      const supabase = createServerSupabaseClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user?.id) {
-        requesterUserId = user.id;
-      }
-    } catch {
-      // Supabase session unconfigured or absent
-    }
-
-    // Check Bearer API key in Authorization header if not authenticated via session
-    if (!requesterUserId) {
-      const authHeader = req.headers.get("authorization");
-      if (authHeader && authHeader.startsWith("Bearer nx_")) {
-        const apiKey = authHeader.replace(/^Bearer\s+/i, "").trim();
-        try {
-          const authResult = await ApiKeyService.authenticateKeyAsync(apiKey);
-          if (authResult.valid && authResult.record?.userId) {
-            requesterUserId = authResult.record.userId;
-          }
-        } catch {
-          // API key validation failed
-        }
-      }
-    }
-
-    // In development or test environments, allow fallback userId query param or cookie
-    if (!requesterUserId && process.env.NODE_ENV !== "production") {
-      const { searchParams } = new URL(req.url);
-      const queryUser = searchParams.get("userId");
-      if (queryUser) {
-        requesterUserId = queryUser;
-      }
-    }
+    // 1. Resolve requester identity via unified server auth (session or Bearer API key)
+    const auth = await resolveServerAuth(req, { requireAuth: false });
+    const requesterUserId = auth.isAuthenticated ? auth.userId : null;
 
     // 2. Fetch media from persistent storage with cross-user ownership verification
-    const mediaResult = MediaStorageService.getMedia(rawId, requesterUserId);
+    const mediaResult = MediaStorageService.getMedia(rawId, requesterUserId, { isAdmin: false });
+
+    if (mediaResult.status === "forbidden") {
+      if (!requesterUserId) {
+        return NextResponse.json(
+          { error: "Unauthorized. Authentication is required to access private media artifacts." },
+          { status: 401 }
+        );
+      }
+      return NextResponse.json(
+        { error: "Forbidden. You do not own this media artifact." },
+        { status: 403 }
+      );
+    }
 
     if (mediaResult.status === "not_found" || !mediaResult.filePath) {
       return NextResponse.json(
         { error: "Media artifact not found." },
         { status: 404 }
-      );
-    }
-
-    if (mediaResult.status === "forbidden") {
-      return NextResponse.json(
-        { error: "Forbidden. You do not own this media artifact." },
-        { status: 403 }
       );
     }
 
@@ -143,6 +111,38 @@ export async function GET(
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to retrieve media." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const rawId = params.id;
+    if (!rawId) {
+      return NextResponse.json({ error: "Media identifier is required." }, { status: 400 });
+    }
+
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const deleted = MediaStorageService.deleteMedia(rawId, auth.userId, { isAdmin: false });
+    if (!deleted) {
+      return NextResponse.json(
+        { error: "Media artifact not found or you are not authorized to delete it." },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({ success: true, deletedId: rawId });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to delete media artifact." },
       { status: 500 }
     );
   }

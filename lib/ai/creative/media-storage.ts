@@ -237,7 +237,8 @@ export class MediaStorageService {
    */
   static getMedia(
     fileNameOrId: string,
-    requesterUserId?: string | null
+    requesterUserId?: string | null,
+    options?: { isAdmin?: boolean }
   ): GetMediaResult {
     const cleanName = this.sanitizeId(fileNameOrId);
     const baseId = cleanName.replace(/\.[a-zA-Z0-9]+$/, "");
@@ -258,16 +259,21 @@ export class MediaStorageService {
           const metaContent = fs.readFileSync(metaPath, "utf8");
           const meta: StoredMediaMeta = JSON.parse(metaContent);
 
-          // Verify ownership:
-          // If requester is provided and does not match owner (and is not admin/internal)
-          if (
-            requesterUserId &&
-            requesterUserId !== meta.userId &&
-            requesterUserId !== "admin" &&
-            requesterUserId !== "system" &&
-            meta.userId !== "usr_anonymous"
-          ) {
-            return { status: "forbidden", meta };
+          // Verify ownership & authorization:
+          // 1. Explicitly public demo assets are accessible to all callers
+          const isExplicitlyPublic = meta.custom?.isPublic === true;
+
+          if (!isExplicitlyPublic) {
+            // Private media strictly requires an authenticated requester
+            if (!requesterUserId) {
+              return { status: "forbidden", meta };
+            }
+
+            const hasExplicitAdmin = options?.isAdmin === true;
+
+            if (requesterUserId !== meta.userId && !hasExplicitAdmin) {
+              return { status: "forbidden", meta };
+            }
           }
 
           const targetFile = path.join(uPath, `${meta.id}.${meta.ext}`);
@@ -288,5 +294,47 @@ export class MediaStorageService {
     }
 
     return { status: "not_found" };
+  }
+
+  /**
+   * Deletes a stored media artifact if requester owns it or is admin.
+   */
+  static deleteMedia(
+    fileNameOrId: string,
+    requesterUserId?: string | null,
+    options?: { isAdmin?: boolean }
+  ): boolean {
+    if (!requesterUserId && !options?.isAdmin) {
+      return false;
+    }
+
+    const cleanName = this.sanitizeId(fileNameOrId);
+    const baseId = cleanName.replace(/\.[a-zA-Z0-9]+$/, "");
+
+    if (!fs.existsSync(this.BASE_DIR)) return false;
+
+    const userDirs = fs.readdirSync(this.BASE_DIR);
+    for (const uDir of userDirs) {
+      const uPath = path.join(this.BASE_DIR, uDir);
+      if (!fs.statSync(uPath).isDirectory()) continue;
+
+      const metaPath = path.join(uPath, `${baseId}.meta.json`);
+      if (fs.existsSync(metaPath)) {
+        try {
+          const meta: StoredMediaMeta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+          if (requesterUserId !== meta.userId && !options?.isAdmin) {
+            return false;
+          }
+
+          const targetFile = path.join(uPath, `${meta.id}.${meta.ext}`);
+          if (fs.existsSync(targetFile)) fs.unlinkSync(targetFile);
+          if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
   }
 }

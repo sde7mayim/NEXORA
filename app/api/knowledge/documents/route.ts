@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { KnowledgeService } from "@/lib/knowledge/knowledge-service";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await req.json();
     const { collectionId, title, sourceType = "text", sourceUri, rawText, url } = body;
 
@@ -26,6 +32,8 @@ export async function POST(req: NextRequest) {
       sourceType,
       sourceUri: sourceUri || url,
       rawText: textContent,
+      userId: auth.userId,
+      orgId: auth.orgId,
     });
 
     return NextResponse.json(result, { status: 201 });
@@ -36,10 +44,15 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const { searchParams } = new URL(req.url);
     const documentId = searchParams.get("id");
-    const userId = searchParams.get("userId") || "usr_alex";
-    const orgId = searchParams.get("orgId") || "ws-default";
+    const userId = auth.userId;
+    const orgId = auth.orgId;
 
     if (!documentId) {
       return NextResponse.json({ error: "Document ID is required." }, { status: 400 });

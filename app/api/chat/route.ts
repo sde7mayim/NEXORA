@@ -6,6 +6,7 @@ import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { WebResearchService } from "@/lib/research/search-adapter";
 import { MemoryService, UserMemoryItem } from "@/lib/memory/memory-service";
 import { DocumentParser } from "@/lib/files/document-parser";
+import { FileProcessingService } from "@/lib/files/file-validator";
 import { ConversationDocumentStore } from "@/lib/files/document-store";
 import { DocumentRetrievalService } from "@/lib/files/document-retrieval";
 import { EntityDetector } from "@/lib/ai/entities/entity-detector";
@@ -18,6 +19,7 @@ import { MusicCreativeService } from "@/lib/ai/creative/music-service";
 import { AudioCreativeService } from "@/lib/ai/creative/audio-service";
 import { VideoCreativeService } from "@/lib/ai/creative/video-service";
 import { CreativeArtifact, CreativeArtifactType } from "@/lib/ai/creative/creative-types";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 const ChatRequestSchema = z.object({
   modelSelectionId: z.string().min(1),
@@ -68,6 +70,12 @@ const ChatRequestSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    // 0. Enforce server-side authentication
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const json = await req.json();
     const parsed = ChatRequestSchema.safeParse(json);
 
@@ -86,9 +94,11 @@ export async function POST(req: NextRequest) {
       temperature,
       maxTokens,
       includeWebSearch,
-      planTier,
-      userId,
     } = parsed.data;
+
+    // Canonical identity and server-resolved entitlement (client payload values ignored)
+    const userId = auth.userId;
+    const planTier = auth.planTier;
 
     // 0. Resolve active user prompt and task-intent separation
     const lastUserMessage = [...messages].reverse().find((m) => m.role === "user");
@@ -124,10 +134,10 @@ export async function POST(req: NextRequest) {
       ? cType === "image" || cType === "edited-image"
         ? "nexora-image"
         : cType === "music"
-        ? "nexora-music"
-        : cType === "video"
-        ? "nexora-video"
-        : modelSelectionId
+          ? "nexora-music"
+          : cType === "video"
+            ? "nexora-video"
+            : modelSelectionId
       : modelSelectionId;
 
     // 1. Model Capability Validation (enforce for non-creative text/document requests)
@@ -144,17 +154,25 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 2. Quota Pre-Check
+    // 2. Quota Pre-Check & Atomic Reservation
+    const trackedUsage = EntitlementEngine.getTrackedUsage(userId);
     const quotaCheck = EntitlementEngine.checkMessageQuota(planTier, {
-      dailyMessages: 0,
-      monthlyMessages: 0,
+      dailyMessages: trackedUsage.dailyMessages,
+      monthlyMessages: trackedUsage.monthlyMessages,
     });
     if (!quotaCheck.allowed) {
       return NextResponse.json({ error: quotaCheck.reason }, { status: 429 });
     }
 
-    // 3. Atomic Quota Reservation
-    const reservationId = await EntitlementEngine.reserveQuota(userId, "message");
+    let reservationId: string;
+    try {
+      reservationId = await EntitlementEngine.reserveQuota(userId, "message", { planTier });
+    } catch (quotaErr) {
+      return NextResponse.json(
+        { error: (quotaErr as Error).message || "Quota limit exceeded." },
+        { status: 429 }
+      );
+    }
 
     // 4. Ingest any files passed in the request or in recent message attachments
     const incomingFiles: Array<{ name: string; content?: string; size?: number; mimeType?: string }> = [
@@ -179,6 +197,12 @@ export async function POST(req: NextRequest) {
     for (const f of incomingFiles) {
       if (f.content && f.content.trim().length > 0) {
         const uint8 = new TextEncoder().encode(f.content);
+        const declaredOrActualSize = Math.max(f.size || 0, uint8.byteLength);
+        const sizeValidation = FileProcessingService.validateFileSize(declaredOrActualSize, planTier);
+        if (!sizeValidation.valid) {
+          await EntitlementEngine.releaseReservation(reservationId);
+          return NextResponse.json({ error: sizeValidation.error }, { status: 413 });
+        }
         const parsedDoc = DocumentParser.parse(uint8, f.name);
         ConversationDocumentStore.addDocument({
           conversationId,
@@ -198,10 +222,10 @@ export async function POST(req: NextRequest) {
     const docResult = isCreativeRequest
       ? { mode: "none" as const, targetDocument: null, retrievedSections: [], groundedSystemPrompt: "" }
       : DocumentRetrievalService.processDocumentContext({
-          query: userPrompt,
-          conversationId,
-          userId,
-        });
+        query: userPrompt,
+        conversationId,
+        userId,
+      });
 
     // 4a. If clarification is needed among multiple ambiguous documents
     if (docResult.mode === "clarification_needed" && docResult.clarificationPrompt) {
@@ -410,22 +434,22 @@ CORE RESPONSE GUIDELINES:
         if (cType === "image") {
           const art = cOptions.isVariation
             ? await ImageCreativeService.generateVariation({
-                prompt: cPrompt || "High resolution visual",
-                aspectRatio: cOptions.aspectRatio || "1:1",
-                style: cOptions.style,
-                seed: cOptions.seed,
-                variationInstruction: cOptions.variationInstruction as string,
-                provider: cOptions.provider,
-              })
+              prompt: cPrompt || "High resolution visual",
+              aspectRatio: cOptions.aspectRatio || "1:1",
+              style: cOptions.style,
+              seed: cOptions.seed,
+              variationInstruction: cOptions.variationInstruction as string,
+              provider: cOptions.provider,
+            })
             : await ImageCreativeService.generateImage({
-                prompt: cPrompt || "High resolution visual",
-                aspectRatio: cOptions.aspectRatio || "1:1",
-                style: cOptions.style,
-                seed: cOptions.seed,
-                provider: cOptions.provider,
-                quality: cOptions.quality || "standard",
-                userId,
-              });
+              prompt: cPrompt || "High resolution visual",
+              aspectRatio: cOptions.aspectRatio || "1:1",
+              style: cOptions.style,
+              seed: cOptions.seed,
+              provider: cOptions.provider,
+              quality: cOptions.quality || "standard",
+              userId,
+            });
           retrievedCreativeArtifacts.push(art);
         } else if (cType === "edited-image") {
           const firstImg = (lastUserMessage.attachments || []).find((a) =>
@@ -547,14 +571,14 @@ CORE RESPONSE GUIDELINES:
               cType === "image" || cType === "edited-image"
                 ? "nexora-image"
                 : cType === "music"
-                ? "nexora-music"
-                : cType === "video"
-                ? "nexora-video"
-                : cType === "lyrics"
-                ? "nexora-lyrics"
-                : cType === "transcription"
-                ? "nexora-transcription-engine"
-                : "nexora-creative-studio";
+                  ? "nexora-music"
+                  : cType === "video"
+                    ? "nexora-video"
+                    : cType === "lyrics"
+                      ? "nexora-lyrics"
+                      : cType === "transcription"
+                        ? "nexora-transcription-engine"
+                        : "nexora-creative-studio";
 
             // Initial metadata
             controller.enqueue(
@@ -674,12 +698,12 @@ CORE RESPONSE GUIDELINES:
                 newlyLearned: extractedMemoriesSummary,
                 activeDocument: docResult.targetDocument
                   ? {
-                      id: docResult.targetDocument.id,
-                      fileName: docResult.targetDocument.fileName,
-                      version: docResult.targetDocument.version,
-                      intent: docResult.intent,
-                      mode: docResult.mode,
-                    }
+                    id: docResult.targetDocument.id,
+                    fileName: docResult.targetDocument.fileName,
+                    version: docResult.targetDocument.version,
+                    intent: docResult.intent,
+                    mode: docResult.mode,
+                  }
                   : null,
               })}\n\n`
             )

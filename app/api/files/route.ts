@@ -3,14 +3,23 @@ import { FileProcessingService } from "@/lib/files/file-validator";
 import { DocumentParser } from "@/lib/files/document-parser";
 import { ConversationDocumentStore } from "@/lib/files/document-store";
 import { PlanTier } from "@/lib/entitlements/types";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function POST(req: NextRequest) {
   try {
+    // 0. Enforce server-side authentication
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
-    const planTier = (formData.get("planTier") as PlanTier) || "free";
     const conversationId = (formData.get("conversationId") as string) || "conv-default";
-    const userId = (formData.get("userId") as string) || "guest";
+
+    // Canonical identity and server-resolved entitlement (client form values ignored)
+    const userId = auth.userId;
+    const planTier = auth.planTier;
 
     if (!file) {
       return NextResponse.json({ error: "No file provided" }, { status: 400 });

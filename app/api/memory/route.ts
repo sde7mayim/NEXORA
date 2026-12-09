@@ -1,36 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { MemoryService, CandidateMemory } from "@/lib/memory/memory-service";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
-
-async function getAuthenticatedUserId(req: NextRequest): Promise<string> {
-  // 0. Check search params or header for client-provided userId
-  const { searchParams } = new URL(req.url);
-  const paramUser = searchParams.get("userId");
-  if (paramUser && paramUser !== "usr_anonymous" && paramUser !== "usr_guest") {
-    return paramUser.toLowerCase().trim();
-  }
-
-  // 1. Try Supabase user session
-  try {
-    const supabase = createServerSupabaseClient();
-    const { data } = await supabase.auth.getUser();
-    if (data.user?.email) {
-      return data.user.email.toLowerCase().trim();
-    }
-  } catch {}
-
-  // 2. Try remembered account cookie
-  const cookieUser = req.cookies.get("nexora_remembered_account")?.value;
-  if (cookieUser) {
-    return decodeURIComponent(cookieUser).toLowerCase().trim();
-  }
-
-  return "usr_guest";
-}
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function GET(req: NextRequest) {
   try {
-    const userId = await getAuthenticatedUserId(req);
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const userId = auth.userId;
     const memories = await MemoryService.getAllUserMemories(userId);
     const preferences = await MemoryService.getMemoryPreferences(userId);
 
@@ -45,7 +24,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const userId = await getAuthenticatedUserId(req);
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const userId = auth.userId;
     const body = await req.json();
 
     if (body.action === "extract_and_merge") {
@@ -93,7 +77,12 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const userId = await getAuthenticatedUserId(req);
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const userId = auth.userId;
     const body = await req.json();
 
     if (body.preferences) {
@@ -135,7 +124,12 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const userId = await getAuthenticatedUserId(req);
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const userId = auth.userId;
     const { searchParams } = new URL(req.url);
     const memoryId = searchParams.get("id");
 

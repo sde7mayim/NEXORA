@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 
+const ALLOWED_OAUTH_PROVIDERS = new Set(["google", "apple", "github"]);
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
-    const provider = searchParams.get("provider") || "google";
+    const provider = (searchParams.get("provider") || "google").toLowerCase().trim();
+    if (!ALLOWED_OAUTH_PROVIDERS.has(provider)) {
+      return NextResponse.json(
+        { enabled: false, error: "Unsupported OAuth provider." },
+        { status: 400 }
+      );
+    }
+
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
     const rawSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const isPlaceholder =
@@ -11,9 +20,15 @@ export async function GET(req: NextRequest) {
       rawSupabaseUrl.includes("placeholder") ||
       rawSupabaseUrl.includes("your-project");
 
-    const supabaseUrl = isPlaceholder
-      ? "https://dayswxpdkzzrjpjncqtt.supabase.co"
-      : rawSupabaseUrl;
+    if (isPlaceholder) {
+      return NextResponse.json({
+        enabled: false,
+        provider,
+        reason: "Supabase URL is not configured.",
+      });
+    }
+
+    const supabaseUrl = rawSupabaseUrl.replace(/\/+$/, "");
 
     const authorizeUrl = `${supabaseUrl}/auth/v1/authorize?provider=${provider}&redirect_to=${encodeURIComponent(
       `${appUrl}/app`

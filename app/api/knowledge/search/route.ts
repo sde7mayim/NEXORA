@@ -1,14 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { KnowledgeService } from "@/lib/knowledge/knowledge-service";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await req.json();
     const {
       collectionIds,
       query,
-      userId = "usr_alex",
-      orgId = "ws-default",
       topK = 5,
     } = body;
 
@@ -23,8 +27,8 @@ export async function POST(req: NextRequest) {
     const citations = KnowledgeService.search({
       collectionIds,
       query,
-      requestingUserId: userId,
-      requestingOrgId: orgId,
+      requestingUserId: auth.userId,
+      requestingOrgId: auth.orgId,
       topK,
     });
 

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateApiRequest, recordRequestUsage } from "@/lib/api-keys/auth-middleware";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { ModelRouter } from "@/lib/ai/router";
 import { TelemetryLogger } from "@/lib/telemetry/logger";
 
@@ -37,15 +39,49 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Generate response via Nexora's ModelRouter
-    const result = await ModelRouter.generateWithFallback({
-      modelSelectionId: model,
-      messages,
-      userId: context.userId,
-      userPlanId: "enterprise",
-      temperature,
-      maxTokens: max_tokens,
-    });
+    // 2. Resolve canonical owner plan tier (never blindly trust or hardcode enterprise)
+    const ownerAuth = await resolveServerAuth(req, { requireAuth: false });
+    const resolvedPlan =
+      ownerAuth.isAuthenticated && ownerAuth.userId === context.userId
+        ? ownerAuth.planTier
+        : "free";
+
+    // 2.1 Enforce user message quota atomically on API key endpoints as well (no quota bypass via API keys)
+    let reservationId: string;
+    try {
+      reservationId = await EntitlementEngine.reserveQuota(context.userId, "message", {
+        planTier: resolvedPlan,
+      });
+    } catch (quotaErr) {
+      recordRequestUsage(context, endpoint, 429, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: (quotaErr as Error).message || "Message quota exceeded.",
+            type: "rate_limit_error",
+            code: "quota_exceeded",
+          },
+        },
+        { status: 429, headers: auth.headers }
+      );
+    }
+
+    // 3. Generate response via Nexora's ModelRouter
+    let result;
+    try {
+      result = await ModelRouter.generateWithFallback({
+        modelSelectionId: model,
+        messages,
+        userId: context.userId,
+        userPlanId: resolvedPlan,
+        temperature,
+        maxTokens: max_tokens,
+      });
+      await EntitlementEngine.reconcileReservation(reservationId);
+    } catch (genErr) {
+      await EntitlementEngine.releaseReservation(reservationId);
+      throw genErr;
+    }
 
     const duration = Date.now() - startTime;
     const totalTokens = (result.promptTokens || 0) + (result.completionTokens || 0);

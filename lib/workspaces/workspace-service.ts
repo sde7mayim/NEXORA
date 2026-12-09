@@ -364,6 +364,13 @@ export class WorkspaceService {
       throw new Error("Invitation token has expired. Please request a new invite.");
     }
 
+    if (
+      matchedInvite.email &&
+      user.email.toLowerCase().trim() !== matchedInvite.email.toLowerCase().trim()
+    ) {
+      throw new Error("Invitation email mismatch. This invitation belongs to a different recipient.");
+    }
+
     matchedInvite.status = "accepted";
     const newMember: WorkspaceMember = {
       id: `m_${Date.now()}`,

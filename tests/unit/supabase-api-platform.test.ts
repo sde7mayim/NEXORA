@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import path from "path";
 import { ApiKeyService } from "@/lib/developer/api-keys";
@@ -32,7 +32,15 @@ try {
 describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () => {
   const originalEnv = { ...process.env };
   const persistenceStatus = ApiKeyService.getPersistenceStatus();
-  const isLiveDbAvailable = persistenceStatus.isConfigured;
+  const isLiveDbConfigured = persistenceStatus.isConfigured;
+  let isLiveDbReachable = false;
+
+  beforeAll(async () => {
+    if (isLiveDbConfigured) {
+      const health = await checkSupabaseHealth({ forceRefresh: true });
+      isLiveDbReachable = health.isOnline && health.migrationReady;
+    }
+  });
 
   beforeEach(() => {
     ApiKeyService.resetForTesting();
@@ -46,21 +54,19 @@ describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () 
     console.log("--- SUPABASE CONNECTION AUDIT ---");
     console.log("Storage Mode:", persistenceStatus.storageMode);
     console.log("Is Configured:", persistenceStatus.isConfigured);
+    console.log("Is Live Reachable:", isLiveDbReachable);
     console.log("Is Production:", persistenceStatus.isProduction);
     console.log("Production Blocked:", persistenceStatus.productionBlocked);
     console.log("Message:", persistenceStatus.message);
 
-    if (!isLiveDbAvailable) {
+    if (!isLiveDbConfigured) {
       console.warn(
         "[INTEGRATION AUDIT] Status: BLOCKED. No live local Supabase instance detected in .env.local."
-      );
-      console.warn(
-        "[INTEGRATION AUDIT] Live database integration tests will be skipped as BLOCKED rather than passed as fake/mocked successes."
       );
       expect(persistenceStatus.isConfigured).toBe(false);
       expect(persistenceStatus.storageMode).toBe("in-memory-ephemeral");
     } else {
-      console.log("[INTEGRATION AUDIT] Status: CONNECTED. Supabase PostgreSQL active.");
+      console.log("[INTEGRATION AUDIT] Status: CONFIGURED. Supabase PostgreSQL credentials present.");
       expect(persistenceStatus.isConfigured).toBe(true);
       expect(persistenceStatus.storageMode).toBe("supabase");
     }
@@ -179,31 +185,33 @@ describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () 
 
   it("verifies database failure in production does not report successful persistence", async () => {
     (process.env as any).NODE_ENV = "production";
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_SECRET_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     // In production without configured database, creation must be rejected
-    if (!isLiveDbAvailable) {
-      expect(() =>
-        ApiKeyService.createApiKey({
-          name: "Prod Failure Test",
-          userId: "usr_prod_test",
-        })
-      ).toThrow(/Persistent database storage is required in production environment/);
+    expect(() =>
+      ApiKeyService.createApiKey({
+        name: "Prod Failure Test",
+        userId: "usr_prod_test",
+      })
+    ).toThrow(/Persistent database storage is required in production environment/);
 
-      await expect(
-        ApiKeyService.createApiKeyAsync({
-          name: "Prod Failure Test Async",
-          userId: "usr_prod_test",
-        })
-      ).rejects.toThrow(/Persistent database storage is required in production environment/);
-    }
+    await expect(
+      ApiKeyService.createApiKeyAsync({
+        name: "Prod Failure Test Async",
+        userId: "usr_prod_test",
+      })
+    ).rejects.toThrow(/Persistent database storage is required in production environment/);
   });
 
-  // --- LIVE DATABASE INTEGRATION TESTS (RUN ONLY AGAINST LIVE SUPABASE INSTANCE) ---
-  // When no local Supabase instance is configured, these are explicitly skipped as BLOCKED
+  // --- LIVE DATABASE INTEGRATION TESTS (RUN ONLY WHEN LIVE SUPABASE IS REACHABLE) ---
+  // When Supabase cannot be reached over network (e.g. offline sandbox), Vitest explicitly skips them rather than timing out or mocking a fake DB pass.
 
-  it.skipIf(!isLiveDbAvailable)(
+  it(
     "BLOCKED: Key creation persists to live Supabase api_keys table",
-    async () => {
+    async (ctx) => {
+      if (!isLiveDbReachable) { ctx.skip(); return; }
       const result = await ApiKeyService.createApiKeyAsync({
         name: "Live Supabase Persistence Test",
         userId: "usr_live_test_1",
@@ -230,9 +238,10 @@ describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () 
     }
   );
 
-  it.skipIf(!isLiveDbAvailable)(
+  it(
     "BLOCKED: Key survives application restart (clearing in-memory cache)",
-    async () => {
+    async (ctx) => {
+      if (!isLiveDbReachable) { ctx.skip(); return; }
       const result = await ApiKeyService.createApiKeyAsync({
         name: "Restart Survival Key",
         userId: "usr_live_test_2",
@@ -256,9 +265,10 @@ describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () 
     }
   );
 
-  it.skipIf(!isLiveDbAvailable)(
+  it(
     "BLOCKED: Revoked keys stop authenticating against live database",
-    async () => {
+    async (ctx) => {
+      if (!isLiveDbReachable) { ctx.skip(); return; }
       const result = await ApiKeyService.createApiKeyAsync({
         name: "Revocation Test Key",
         userId: "usr_live_test_3",
@@ -282,9 +292,10 @@ describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () 
     }
   );
 
-  it.skipIf(!isLiveDbAvailable)(
+  it(
     "BLOCKED: Expired keys stop authenticating against live database",
-    async () => {
+    async (ctx) => {
+      if (!isLiveDbReachable) { ctx.skip(); return; }
       const supabase = createAdminClient();
       const rawSecret = "nx_live_0123456789abcdef0123456789abcdef";
       const keyHash = ApiKeyService.hashSecret(rawSecret);
@@ -322,9 +333,10 @@ describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () 
     }
   );
 
-  it.skipIf(!isLiveDbAvailable)(
+  it(
     "BLOCKED: Multi-tenant isolation: User A cannot access User B's keys in live database",
-    async () => {
+    async (ctx) => {
+      if (!isLiveDbReachable) { ctx.skip(); return; }
       const keyA = await ApiKeyService.createApiKeyAsync({
         name: "User A Key",
         userId: "usr_tenant_A",
@@ -352,9 +364,10 @@ describe("NEXORA SUPABASE API PLATFORM — LIVE DATABASE INTEGRATION AUDIT", () 
     }
   );
 
-  it.skipIf(!isLiveDbAvailable)(
+  it(
     "BLOCKED: Usage belongs to the correct user and API key in live database",
-    async () => {
+    async (ctx) => {
+      if (!isLiveDbReachable) { ctx.skip(); return; }
       const key = await ApiKeyService.createApiKeyAsync({
         name: "Usage Tracking Key",
         userId: "usr_usage_test",

@@ -1,55 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ApiKeyService, ApiKeyScope, ApiKeyEnvironment } from "@/lib/developer/api-keys";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
-
-/**
- * Resolves the authenticated user ID from the active Supabase session.
- * In production, strictly requires a verified session.
- * In development/test mode, falls back to the requested user ID or default.
- */
-async function resolveAuthenticatedUserId(
-  req: NextRequest,
-  fallbackUserId?: string | null
-): Promise<{ userId: string | null; isAuthenticated: boolean }> {
-  try {
-    const supabase = createServerSupabaseClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (user?.id) {
-      // Return canonical Supabase Auth UUID
-      return { userId: user.id, isAuthenticated: true };
-    }
-  } catch (err) {
-    // Supabase auth lookup failed or unconfigured
-  }
-
-  // Check if running in production
-  const isProduction = process.env.NODE_ENV === "production";
-  if (isProduction) {
-    return { userId: null, isAuthenticated: false };
-  }
-
-  // Development/Test fallback: Allow explicit user ID or default
-  const devUserId = fallbackUserId?.trim() || "usr_alex";
-  return { userId: devUserId, isAuthenticated: false };
-}
+import { resolveServerAuth } from "@/lib/auth/server-auth";
 
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const requestedUser = searchParams.get("userId");
-    const orgId = searchParams.get("orgId") || "ws-default";
-
-    const { userId, isAuthenticated } = await resolveAuthenticatedUserId(req, requestedUser);
-
-    if (!userId) {
-      return NextResponse.json(
-        { error: "Authentication required to view API keys.", code: "UNAUTHORIZED" },
-        { status: 401 }
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return (
+        auth.errorResponse ||
+        NextResponse.json(
+          { error: "Authentication required to view API keys.", code: "UNAUTHORIZED" },
+          { status: 401 }
+        )
       );
     }
+
+    const userId = auth.userId;
+    const orgId = auth.orgId;
+    const { searchParams } = new URL(req.url);
 
     const keys = await ApiKeyService.getKeysAsync(userId, orgId);
     const summary = await ApiKeyService.getUsageSummaryAsync(userId);
@@ -63,7 +31,7 @@ export async function GET(req: NextRequest) {
       summary,
       persistence,
       rateLimiting,
-      authenticated: isAuthenticated,
+      authenticated: auth.isAuthenticated,
       userId,
     });
   } catch (err) {
@@ -73,6 +41,17 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return (
+        auth.errorResponse ||
+        NextResponse.json(
+          { error: "Authentication required to create API keys.", code: "UNAUTHORIZED" },
+          { status: 401 }
+        )
+      );
+    }
+
     let body: any;
     try {
       body = await req.json();
@@ -86,22 +65,14 @@ export async function POST(req: NextRequest) {
       scopes,
       rateLimit,
       expiresInDays,
-      userId: bodyUserId,
-      orgId = "ws-default",
     } = body;
 
     if (!name || typeof name !== "string" || !name.trim()) {
       return NextResponse.json({ error: "Key name is required." }, { status: 400 });
     }
 
-    const { userId, isAuthenticated } = await resolveAuthenticatedUserId(req, bodyUserId);
-
-    if (!userId) {
-      return NextResponse.json(
-        { error: "Authentication required to create API keys.", code: "UNAUTHORIZED" },
-        { status: 401 }
-      );
-    }
+    const userId = auth.userId;
+    const orgId = auth.orgId;
 
     const persistence = ApiKeyService.getPersistenceStatus();
     const isProduction = process.env.NODE_ENV === "production";
@@ -137,7 +108,7 @@ export async function POST(req: NextRequest) {
         rawSecret: result.rawSecret,
         warning: result.warning,
         persistence: ApiKeyService.getPersistenceStatus(),
-        authenticated: isAuthenticated,
+        authenticated: auth.isAuthenticated,
       },
       { status: 201 }
     );
@@ -148,22 +119,25 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = await resolveServerAuth(req, { requireAuth: true });
+    if (!auth.isAuthenticated || auth.errorResponse) {
+      return (
+        auth.errorResponse ||
+        NextResponse.json(
+          { error: "Authentication required to revoke API keys.", code: "UNAUTHORIZED" },
+          { status: 401 }
+        )
+      );
+    }
+
     const { searchParams } = new URL(req.url);
     const keyId = searchParams.get("id");
-    const queryUserId = searchParams.get("userId");
 
     if (!keyId) {
       return NextResponse.json({ error: "keyId is required." }, { status: 400 });
     }
 
-    const { userId } = await resolveAuthenticatedUserId(req, queryUserId);
-
-    if (!userId) {
-      return NextResponse.json(
-        { error: "Authentication required to revoke API keys.", code: "UNAUTHORIZED" },
-        { status: 401 }
-      );
-    }
+    const userId = auth.userId;
 
     // Strictly enforce ownership check: only the owner can revoke their key
     const revoked = await ApiKeyService.revokeKeyAsync(keyId, userId);

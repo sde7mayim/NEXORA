@@ -54,6 +54,7 @@ BEGIN
 
     -- Ensure user_id column supports canonical text representation (UUID string or custom)
     IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'api_keys' AND column_name = 'user_id' AND data_type = 'uuid') THEN
+        DROP POLICY IF EXISTS "Users manage own API keys" ON public.api_keys;
         ALTER TABLE public.api_keys DROP CONSTRAINT IF EXISTS api_keys_user_id_fkey;
         ALTER TABLE public.api_keys ALTER COLUMN user_id TYPE TEXT USING user_id::text;
     END IF;

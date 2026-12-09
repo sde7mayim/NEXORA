@@ -44,10 +44,12 @@ export class ZeroGpuGradioClient {
    * e.g. "black-forest-labs/FLUX.1-schnell" -> "black-forest-labs-flux-1-schnell.hf.space"
    */
   static getSpaceHost(spaceId: string): string {
-    if (spaceId.includes(".hf.space")) {
-      return spaceId.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    const trimmed = spaceId.trim();
+    const candidateHost = trimmed.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
+    if (/^[a-z0-9][a-z0-9.-]*\.hf\.space$/.test(candidateHost) && !candidateHost.includes("..")) {
+      return candidateHost;
     }
-    const cleanId = spaceId.trim().toLowerCase().replace(/[\._\/]/g, "-");
+    const cleanId = trimmed.toLowerCase().replace(/[\._\/]/g, "-");
     return `${cleanId}.hf.space`;
   }
 
@@ -94,34 +96,37 @@ export class ZeroGpuGradioClient {
     const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      // Step 1: Join Gradio Queue (try /gradio_api/queue/join then /queue/join)
+      // Step 1: Join Gradio Queue via SSRF-safe & redirect-validated client
       let joinEndpoint = `https://${host}/gradio_api/queue/join`;
-      let joinRes = await fetch(joinEndpoint, {
-        method: "POST",
+      let joinRes = await this.safeFetchWithValidation(
+        joinEndpoint,
+        host,
         headers,
-        body: payload,
-        signal: controller.signal,
-      }).catch(async () => {
-        // Fallback to legacy path
+        2,
+        { method: "POST", body: payload, signal: controller.signal }
+      ).catch(async (err) => {
+        if (String(err?.message || "").includes("SSRF blocked")) throw err;
         joinEndpoint = `https://${host}/queue/join`;
-        return fetch(joinEndpoint, {
-          method: "POST",
+        return this.safeFetchWithValidation(
+          joinEndpoint,
+          host,
           headers,
-          body: payload,
-          signal: controller.signal,
-        });
+          2,
+          { method: "POST", body: payload, signal: controller.signal }
+        );
       });
 
       if (!joinRes.ok) {
         // Retry legacy path if gradio_api returned 404
         if (joinRes.status === 404 && !joinEndpoint.endsWith("/queue/join")) {
           joinEndpoint = `https://${host}/queue/join`;
-          joinRes = await fetch(joinEndpoint, {
-            method: "POST",
+          joinRes = await this.safeFetchWithValidation(
+            joinEndpoint,
+            host,
             headers,
-            body: payload,
-            signal: controller.signal,
-          });
+            2,
+            { method: "POST", body: payload, signal: controller.signal }
+          );
         }
       }
 
@@ -147,7 +152,7 @@ export class ZeroGpuGradioClient {
             if (j.estimated_time) {
               waitMsg = ` (estimated loading time: ${Math.round(j.estimated_time)}s)`;
             }
-          } catch {}
+          } catch { }
           const err: any = new Error(
             `Hugging Face Space is currently sleeping or restarting. Please try again in 30 seconds.${waitMsg}`
           );
@@ -159,7 +164,7 @@ export class ZeroGpuGradioClient {
         throw err;
       }
 
-      // Step 2: Connect to SSE stream
+      // Step 2: Connect to SSE stream via SSRF-safe & redirect-validated client
       let sseEndpoint = `https://${host}/gradio_api/queue/data?session_hash=${session_hash}`;
       const sseHeaders: Record<string, string> = {
         Accept: "text/event-stream",
@@ -169,23 +174,33 @@ export class ZeroGpuGradioClient {
         sseHeaders["Authorization"] = `Bearer ${cleanToken}`;
       }
 
-      let sseRes = await fetch(sseEndpoint, {
-        headers: sseHeaders,
-        signal: controller.signal,
-      }).catch(async () => {
+      let sseRes = await this.safeFetchWithValidation(
+        sseEndpoint,
+        host,
+        sseHeaders,
+        2,
+        { method: "GET", signal: controller.signal }
+      ).catch(async (err) => {
+        if (String(err?.message || "").includes("SSRF blocked")) throw err;
         sseEndpoint = `https://${host}/queue/data?session_hash=${session_hash}`;
-        return fetch(sseEndpoint, {
-          headers: sseHeaders,
-          signal: controller.signal,
-        });
+        return this.safeFetchWithValidation(
+          sseEndpoint,
+          host,
+          sseHeaders,
+          2,
+          { method: "GET", signal: controller.signal }
+        );
       });
 
       if (!sseRes.ok && sseRes.status === 404) {
         sseEndpoint = `https://${host}/queue/data?session_hash=${session_hash}`;
-        sseRes = await fetch(sseEndpoint, {
-          headers: sseHeaders,
-          signal: controller.signal,
-        });
+        sseRes = await this.safeFetchWithValidation(
+          sseEndpoint,
+          host,
+          sseHeaders,
+          2,
+          { method: "GET", signal: controller.signal }
+        );
       }
 
       if (!sseRes.ok || !sseRes.body) {
@@ -269,6 +284,227 @@ export class ZeroGpuGradioClient {
   }
 
   /**
+   * SSRF and URL Safety Validator
+   * Ensures that the media target URL belongs strictly to the expected trusted Hugging Face Space
+   * or official huggingface.co domain. Blocks loopback, link-local, cloud metadata, private IPs,
+   * userinfo spoofing, non-standard ports, IPv4-mapped IPv6, and decimal/hex/octal IP evasion.
+   */
+  static validateSafeMediaUrl(rawUrl: string, spaceHost: string): URL {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error(`Invalid media URL format: ${rawUrl}`);
+    }
+
+    // 1. Protocol must be HTTPS
+    if (parsed.protocol !== "https:") {
+      throw new Error(
+        `Insecure protocol blocked (${parsed.protocol}): Only https is permitted for media downloads.`
+      );
+    }
+
+    // 2. Reject embedded userinfo / credentials in URL
+    if (parsed.username || parsed.password) {
+      throw new Error("SSRF blocked: Embedded credentials or userinfo in media URL are prohibited.");
+    }
+
+    // 3. Reject non-standard ports
+    if (parsed.port && parsed.port !== "443") {
+      throw new Error(`SSRF blocked: Non-standard port '${parsed.port}' is prohibited.`);
+    }
+
+    const hostname = parsed.hostname.toLowerCase();
+    const rawHost = hostname.replace(/^\[|\]$/g, "");
+
+    // 4. IPv4-mapped IPv6 evasion addresses (e.g. ::ffff:127.0.0.1, ::ffff:169.254.169.254)
+    if (
+      rawHost.startsWith("::ffff:") ||
+      rawHost.startsWith("0:0:0:0:0:ffff:") ||
+      rawHost.includes("::ffff")
+    ) {
+      throw new Error(`SSRF blocked: IPv4-mapped IPv6 address (${hostname}) is prohibited.`);
+    }
+
+    // 5. Decimal, Hex, or Octal IP evasion formats
+    if (/^\d+$/.test(rawHost) || /^0x[0-9a-f]+$/i.test(rawHost)) {
+      throw new Error(`SSRF blocked: Integer or hexadecimal IP format (${hostname}) is prohibited.`);
+    }
+    if (/^0[0-7]+(\.0[0-7]+)*$/.test(rawHost)) {
+      throw new Error(`SSRF blocked: Octal IP format (${hostname}) is prohibited.`);
+    }
+
+    // 6. Loopback addresses
+    if (
+      rawHost === "localhost" ||
+      rawHost.endsWith(".localhost") ||
+      rawHost === "127.0.0.1" ||
+      rawHost.startsWith("127.") ||
+      rawHost === "::1" ||
+      rawHost === "0.0.0.0" ||
+      rawHost === "::"
+    ) {
+      throw new Error(`SSRF blocked: Loopback addresses (${hostname}) are prohibited.`);
+    }
+
+    // 7. Cloud metadata endpoints (AWS, GCP, Azure, OpenStack, DigitalOcean)
+    if (
+      rawHost === "169.254.169.254" ||
+      rawHost.startsWith("169.254.") ||
+      rawHost === "metadata.google.internal" ||
+      rawHost.includes("metadata")
+    ) {
+      throw new Error(`SSRF blocked: Cloud metadata service target (${hostname}) is prohibited.`);
+    }
+
+    // 8. RFC1918 Private IP Ranges & IPv6 Unique Local / Link-Local
+    const isPrivateIp =
+      /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rawHost) ||
+      /^192\.168\.\d{1,3}\.\d{1,3}$/.test(rawHost) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(rawHost) ||
+      /^fc00:/i.test(rawHost) ||
+      /^fd00:/i.test(rawHost) ||
+      /^fe80:/i.test(rawHost);
+
+    if (isPrivateIp) {
+      throw new Error(`SSRF blocked: Private network IP address (${hostname}) is prohibited.`);
+    }
+
+    // 9. Explicit Space Host & Domain Trust Verification (Strict validation, no open suffix check)
+    const cleanSpaceHost = spaceHost.toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    const isExactSpaceHost = hostname === cleanSpaceHost;
+
+    // Trusted official Hugging Face origins
+    const isOfficialHf =
+      hostname === "huggingface.co" ||
+      hostname === "cdn-lfs.huggingface.co" ||
+      hostname === "cdn-lfs-us-1.huggingface.co" ||
+      hostname.endsWith(".huggingface.co");
+
+    // Whitelist of explicitly configured trusted Hugging Face Spaces
+    const envWhitelist = (process.env.TRUSTED_HF_SPACES || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    const defaultTrustedSpaces = [
+      "black-forest-labs-flux-1-schnell.hf.space",
+      "damo-vilab-modelscope-text-to-video-synthesis.hf.space",
+      "facebook-musicgen-song.hf.space",
+      "grandline-musicgen-song.hf.space",
+      "ace-step-ace-step-v1-5.hf.space",
+      "hamzakhan1-wan2-2-text-image-to-video.hf.space",
+    ];
+
+    const isWhitelistedSpace =
+      envWhitelist.includes(hostname) || defaultTrustedSpaces.includes(hostname);
+
+    if (!isExactSpaceHost && !isOfficialHf && !isWhitelistedSpace) {
+      throw new Error(
+        `SSRF blocked: Disallowed destination host '${hostname}'. Target host is neither the configured space '${cleanSpaceHost}' nor a trusted Hugging Face origin.`
+      );
+    }
+
+    return parsed;
+  }
+
+  /**
+   * Safe fetch with explicit redirect validation and token protection
+   */
+  static async safeFetchWithValidation(
+    initialUrl: string,
+    spaceHost: string,
+    headers: Record<string, string>,
+    maxRedirects: number = 3,
+    fetchOptions?: { method?: string; body?: string; signal?: AbortSignal }
+  ): Promise<Response> {
+    let currentUrl = initialUrl;
+    let redirectCount = 0;
+    let currentMethod = fetchOptions?.method || "GET";
+    let currentBody = fetchOptions?.body;
+    const visitedUrls = new Set<string>();
+    visitedUrls.add(initialUrl);
+
+    const cleanSpaceHost = spaceHost.toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+
+    while (redirectCount <= maxRedirects) {
+      const validatedUrl = this.validateSafeMediaUrl(currentUrl, spaceHost);
+
+      // DNS resolution check: if hostname resolves in DNS to any private/loopback/metadata IP, fail closed
+      try {
+        const dns = await import("node:dns/promises");
+        const resolved = await dns.lookup(validatedUrl.hostname, { all: true }).catch(() => null);
+        if (resolved && resolved.length > 0) {
+          const { WebResearchService } = await import("@/lib/research/search-adapter");
+          for (const entry of resolved) {
+            if (WebResearchService.isRestrictedIp(entry.address)) {
+              throw new Error(
+                `SSRF blocked: Hostname '${validatedUrl.hostname}' resolves to restricted IP '${entry.address}'.`
+              );
+            }
+          }
+        }
+      } catch (dnsErr: any) {
+        if (String(dnsErr?.message || "").includes("SSRF blocked")) {
+          throw dnsErr;
+        }
+      }
+
+      // Create request headers; ONLY attach Authorization to the exact target Space host!
+      // If redirected to any other domain/CDN, strip Authorization to prevent token leakage.
+      const requestHeaders: Record<string, string> = { ...headers };
+      const isTargetSpace = validatedUrl.hostname === cleanSpaceHost;
+
+      if (!isTargetSpace) {
+        delete requestHeaders["Authorization"];
+      }
+
+      const res = await fetch(validatedUrl.toString(), {
+        method: currentMethod,
+        body: currentMethod !== "GET" && currentMethod !== "HEAD" ? currentBody : undefined,
+        headers: requestHeaders,
+        redirect: "manual",
+        signal: fetchOptions?.signal || AbortSignal.timeout(30000),
+      });
+
+      // Handle redirects manually to inspect and validate redirect target
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const location = res.headers.get("location");
+        if (!location) {
+          throw new Error(`Received HTTP ${res.status} redirect without Location header.`);
+        }
+
+        redirectCount++;
+        if (redirectCount > maxRedirects) {
+          throw new Error(`Exceeded maximum redirect hops (${maxRedirects}).`);
+        }
+
+        // Resolve relative redirects against current URL
+        const nextUrl = new URL(location, validatedUrl).toString();
+
+        // Detect redirect loops
+        if (visitedUrls.has(nextUrl)) {
+          throw new Error(`SSRF blocked: Redirect loop detected on '${nextUrl}'.`);
+        }
+        visitedUrls.add(nextUrl);
+
+        // Validate next URL target before proceeding
+        this.validateSafeMediaUrl(nextUrl, spaceHost);
+        if (res.status === 301 || res.status === 302 || res.status === 303) {
+          currentMethod = "GET";
+          currentBody = undefined;
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      return res;
+    }
+
+    throw new Error("Failed to complete request after redirects.");
+  }
+
+  /**
    * Downloads a media file or HLS/AAC stream produced by Gradio and returns a validated buffer.
    */
   static async downloadGradioMedia(
@@ -302,26 +538,46 @@ export class ZeroGpuGradioClient {
       throw new Error("Invalid Gradio FileData output: no path or URL provided.");
     }
 
+    // SSRF Validation for primary target URL
+    this.validateSafeMediaUrl(targetUrl, spaceHost);
+
     // Special handling for HLS (.m3u8) audio playlist
     if (targetUrl.includes(".m3u8") || fileData?.is_stream) {
-      return this.downloadAndAssembleHlsStream(targetUrl, headers);
+      return this.downloadAndAssembleHlsStream(targetUrl, spaceHost, headers);
     }
 
-    // Direct download
-    const res = await fetch(targetUrl, { headers });
+    const MAX_MEDIA_DOWNLOAD_BYTES = 50 * 1024 * 1024; // 50MB cap to prevent memory exhaustion
+
+    // Direct download with SSRF, size limit, and safe redirect validation
+    const res = await this.safeFetchWithValidation(targetUrl, spaceHost, headers);
     if (!res.ok) {
-      // Try fallback URL format
+      // Try fallback URL format with same SSRF safety
       const fallbackUrl = `https://${spaceHost}/file=${fileData.path || fileData}`;
-      const fallbackRes = await fetch(fallbackUrl, { headers }).catch(() => null);
+      this.validateSafeMediaUrl(fallbackUrl, spaceHost);
+      const fallbackRes = await this.safeFetchWithValidation(fallbackUrl, spaceHost, headers).catch(() => null);
       if (fallbackRes && fallbackRes.ok) {
+        const fbLen = Number(fallbackRes.headers.get("content-length") || "0");
+        if (fbLen > MAX_MEDIA_DOWNLOAD_BYTES) {
+          throw new Error(`Remote media exceeds ${MAX_MEDIA_DOWNLOAD_BYTES} byte limit.`);
+        }
         const buf = Buffer.from(await fallbackRes.arrayBuffer());
+        if (buf.byteLength > MAX_MEDIA_DOWNLOAD_BYTES) {
+          throw new Error(`Downloaded media exceeds ${MAX_MEDIA_DOWNLOAD_BYTES} byte limit.`);
+        }
         return this.formatBufferResult(buf, fileData, fallbackUrl);
       }
       throw new Error(`Failed to download generated media from Hugging Face (HTTP ${res.status}).`);
     }
 
+    const declaredLen = Number(res.headers.get("content-length") || "0");
+    if (declaredLen > MAX_MEDIA_DOWNLOAD_BYTES) {
+      throw new Error(`Remote media exceeds ${MAX_MEDIA_DOWNLOAD_BYTES} byte limit.`);
+    }
     const arrayBuf = await res.arrayBuffer();
     const buffer = Buffer.from(arrayBuf);
+    if (buffer.byteLength > MAX_MEDIA_DOWNLOAD_BYTES) {
+      throw new Error(`Downloaded media exceeds ${MAX_MEDIA_DOWNLOAD_BYTES} byte limit.`);
+    }
     return this.formatBufferResult(buffer, fileData, targetUrl);
   }
 
@@ -330,9 +586,10 @@ export class ZeroGpuGradioClient {
    */
   private static async downloadAndAssembleHlsStream(
     m3u8Url: string,
+    spaceHost: string,
     headers: Record<string, string>
   ): Promise<ZeroGpuFileResult> {
-    const playlistRes = await fetch(m3u8Url, { headers });
+    const playlistRes = await this.safeFetchWithValidation(m3u8Url, spaceHost, headers);
     if (!playlistRes.ok) {
       throw new Error(`Failed to fetch HLS audio playlist (HTTP ${playlistRes.status})`);
     }
@@ -346,14 +603,21 @@ export class ZeroGpuGradioClient {
       throw new Error("HLS audio playlist contained no playable segments.");
     }
 
+    const MAX_MEDIA_DOWNLOAD_BYTES = 50 * 1024 * 1024;
     const baseUrl = m3u8Url.substring(0, m3u8Url.lastIndexOf("/") + 1);
     const chunkBuffers: Buffer[] = [];
+    let totalBytes = 0;
 
     for (const seg of segmentNames) {
       const segUrl = seg.startsWith("http") ? seg : `${baseUrl}${seg}`;
-      const segRes = await fetch(segUrl, { headers });
+      const segRes = await this.safeFetchWithValidation(segUrl, spaceHost, headers);
       if (segRes.ok) {
-        chunkBuffers.push(Buffer.from(await segRes.arrayBuffer()));
+        const segBuf = Buffer.from(await segRes.arrayBuffer());
+        totalBytes += segBuf.byteLength;
+        if (totalBytes > MAX_MEDIA_DOWNLOAD_BYTES) {
+          throw new Error(`Assembled HLS stream exceeds ${MAX_MEDIA_DOWNLOAD_BYTES} byte limit.`);
+        }
+        chunkBuffers.push(segBuf);
       }
     }
 
@@ -423,3 +687,5 @@ export class ZeroGpuGradioClient {
     };
   }
 }
+
+export const HfGradioClient = ZeroGpuGradioClient;
