@@ -18,13 +18,7 @@ export async function GET(req: NextRequest) {
       );
     }
     const config = SsoService.getConfig(orgId);
-    const sanitizedConfig = config
-      ? {
-        ...config,
-        clientSecret: config.clientSecret ? "***REDACTED***" : undefined,
-      }
-      : null;
-    return NextResponse.json({ config: sanitizedConfig });
+    return NextResponse.json({ config: config ?? null });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });
   }
@@ -75,7 +69,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const savedConfig = SsoService.saveConfig({
+    if (clientSecret !== undefined && typeof clientSecret !== "string") {
+      return NextResponse.json(
+        { error: "Invalid clientSecret format." },
+        { status: 400 }
+      );
+    }
+
+    SsoService.saveConfig({
       orgId,
       protocol,
       idpIssuer,
@@ -99,13 +100,7 @@ export async function POST(req: NextRequest) {
     }
 
     const finalConfig = SsoService.getConfig(orgId);
-    const sanitizedConfig = finalConfig
-      ? {
-        ...finalConfig,
-        clientSecret: finalConfig.clientSecret ? "***REDACTED***" : undefined,
-      }
-      : null;
-    return NextResponse.json({ config: sanitizedConfig });
+    return NextResponse.json({ config: finalConfig ?? null });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
