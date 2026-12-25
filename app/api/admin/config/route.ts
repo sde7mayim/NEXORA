@@ -4,8 +4,12 @@ import { resolveServerAuth } from "@/lib/auth/server-auth";
 import { ModelRegistry } from "@/lib/ai/model-registry";
 import {
   ModelAdminService,
-  ensureAdminConfigLoaded,
-  savePersistedAdminConfig,
+  loadPersistedAdminConfig,
+  saveModelOverride,
+  savePlanOverride,
+  getAdminConfigStorageStatus,
+  runSerializedAdminMutation,
+  isAdminConfigStorageError,
 } from "@/lib/admin/model-admin";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { ProviderStatusService } from "@/lib/ai/provider-status";
@@ -76,20 +80,36 @@ const AdminPatchSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+function storageUnavailable(error: unknown) {
+  return NextResponse.json(
+    {
+      error: "Admin configuration storage is unavailable. No success was reported.",
+      code: "ADMIN_CONFIG_STORAGE_UNAVAILABLE",
+      detail: error instanceof Error ? error.message : "Unknown storage error",
+    },
+    { status: 503 }
+  );
+}
+
 export async function GET(req: NextRequest) {
   const auth = await resolveServerAuth(req, { requireAuth: true, requireAdmin: true });
   if (!auth.isAuthenticated || auth.errorResponse) {
     return auth.errorResponse || NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  ensureAdminConfigLoaded();
-  return NextResponse.json({
-    models: ModelAdminService.listModelsForAdmin(),
-    plans: EntitlementEngine.listPlanConfigs(),
-    providerStatuses: ProviderStatusService.getSafeStatusSummary(),
-    circuits: CircuitBreaker.getAllStatuses(),
-    auditLogs: AuditLogger.search({ orgId: auth.orgId || "system", limit: 50 }),
-  });
+  try {
+    await loadPersistedAdminConfig({ force: true });
+    return NextResponse.json({
+      models: ModelAdminService.listModelsForAdmin(),
+      plans: EntitlementEngine.listPlanConfigs(),
+      providerStatuses: ProviderStatusService.getSafeStatusSummary(),
+      circuits: CircuitBreaker.getAllStatuses(),
+      auditLogs: AuditLogger.search({ orgId: auth.orgId || "system", limit: 50 }),
+      configStorage: getAdminConfigStorageStatus(),
+    });
+  } catch (error) {
+    return storageUnavailable(error);
+  }
 }
 
 export async function PATCH(req: NextRequest) {
@@ -114,83 +134,107 @@ export async function PATCH(req: NextRequest) {
   }
 
   try {
-    ensureAdminConfigLoaded();
-    if (parsed.data.action === "update_model") {
-      const targetModelId = parsed.data.modelId;
-      ModelRegistry.updateModelConfig(
-        targetModelId,
-        parsed.data.patch,
-        auth.email || auth.userId
-      );
-      savePersistedAdminConfig();
-      const updatedModel = ModelAdminService.listModelsForAdmin().find(
-        (m) => m.id === targetModelId
-      )!;
+    return await runSerializedAdminMutation(async () => {
+      await loadPersistedAdminConfig({ force: true });
 
+      if (parsed.data.action === "update_model") {
+        const targetModelId = parsed.data.modelId;
+        ModelRegistry.updateModelConfig(
+          targetModelId,
+          parsed.data.patch,
+          auth.email || auth.userId
+        );
+        const persistenceBackend = await saveModelOverride(targetModelId);
+        const updatedModel = ModelAdminService.listModelsForAdmin().find(
+          (m) => m.id === targetModelId
+        );
+
+        if (!updatedModel) {
+          return NextResponse.json({ error: "Unknown model ID." }, { status: 404 });
+        }
+
+        AuditLogger.log({
+          orgId: auth.orgId || "system",
+          actorId: auth.userId,
+          actorEmail: auth.email || "admin",
+          action: "model.updated",
+          targetType: "model",
+          targetId: updatedModel.id,
+          details: {
+            status: updatedModel.status,
+            planEligibility: updatedModel.planEligibility,
+            timeoutMs: updatedModel.reliability?.timeoutMs,
+            maxRetries: updatedModel.reliability?.maxRetries,
+            persistenceBackend,
+          },
+          ipAddress: "server",
+        });
+
+        return NextResponse.json({
+          success: true,
+          model: updatedModel,
+          configStorage: getAdminConfigStorageStatus(),
+        });
+      }
+
+      if (parsed.data.action === "update_plan") {
+        const updatedPlan = EntitlementEngine.updatePlanConfig(
+          parsed.data.planTier,
+          parsed.data.patch
+        );
+        const persistenceBackend = await savePlanOverride(
+          parsed.data.planTier,
+          auth.email || auth.userId
+        );
+
+        AuditLogger.log({
+          orgId: auth.orgId || "system",
+          actorId: auth.userId,
+          actorEmail: auth.email || "admin",
+          action: "plan.updated",
+          targetType: "plan",
+          targetId: updatedPlan.id,
+          details: {
+            dailyMessageLimit: updatedPlan.dailyMessageLimit,
+            monthlyMessageLimit: updatedPlan.monthlyMessageLimit,
+            maxFileSizeMB: updatedPlan.maxFileSizeMB,
+            maxContextTokens: updatedPlan.maxContextTokens,
+            persistenceBackend,
+          },
+          ipAddress: "server",
+        });
+
+        return NextResponse.json({
+          success: true,
+          plan: updatedPlan,
+          configStorage: getAdminConfigStorageStatus(),
+        });
+      }
+
+      CircuitBreaker.reset(parsed.data.providerKey);
       AuditLogger.log({
         orgId: auth.orgId || "system",
         actorId: auth.userId,
         actorEmail: auth.email || "admin",
-        action: "model.updated",
-        targetType: "model",
-        targetId: updatedModel.id,
-        details: {
-          status: updatedModel.status,
-          planEligibility: updatedModel.planEligibility,
-          timeoutMs: updatedModel.reliability?.timeoutMs,
-          maxRetries: updatedModel.reliability?.maxRetries,
-        },
+        action: "circuit.reset",
+        targetType: "provider",
+        targetId: parsed.data.providerKey,
+        details: {},
         ipAddress: "server",
       });
 
-      return NextResponse.json({ success: true, model: updatedModel });
-    }
-
-    if (parsed.data.action === "update_plan") {
-      const updatedPlan = EntitlementEngine.updatePlanConfig(
-        parsed.data.planTier,
-        parsed.data.patch
-      );
-      savePersistedAdminConfig();
-
-      AuditLogger.log({
-        orgId: auth.orgId || "system",
-        actorId: auth.userId,
-        actorEmail: auth.email || "admin",
-        action: "plan.updated",
-        targetType: "plan",
-        targetId: updatedPlan.id,
-        details: {
-          dailyMessageLimit: updatedPlan.dailyMessageLimit,
-          monthlyMessageLimit: updatedPlan.monthlyMessageLimit,
-          maxFileSizeMB: updatedPlan.maxFileSizeMB,
-          maxContextTokens: updatedPlan.maxContextTokens,
-        },
-        ipAddress: "server",
+      return NextResponse.json({
+        success: true,
+        circuits: CircuitBreaker.getAllStatuses(),
+        configStorage: getAdminConfigStorageStatus(),
       });
-
-      return NextResponse.json({ success: true, plan: updatedPlan });
+    });
+  } catch (error) {
+    if (isAdminConfigStorageError(error)) {
+      return storageUnavailable(error);
     }
-
-    CircuitBreaker.reset(parsed.data.providerKey);
-    AuditLogger.log({
-      orgId: auth.orgId || "system",
-      actorId: auth.userId,
-      actorEmail: auth.email || "admin",
-      action: "circuit.reset",
-      targetType: "provider",
-      targetId: parsed.data.providerKey,
-      details: {},
-      ipAddress: "server",
-    });
-
-    return NextResponse.json({
-      success: true,
-      circuits: CircuitBreaker.getAllStatuses(),
-    });
-  } catch (err: any) {
     return NextResponse.json(
-      { error: err?.message || "Failed to update configuration." },
+      { error: error instanceof Error ? error.message : "Failed to update configuration." },
       { status: 400 }
     );
   }

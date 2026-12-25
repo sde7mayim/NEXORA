@@ -1,5 +1,31 @@
 export type PlanTier = "free" | "pro" | "family" | "enterprise";
 
+const PLAN_TIER_ALIASES: Record<string, PlanTier> = {
+  free: "free",
+  basic: "free",
+  starter: "free",
+  pro: "pro",
+  family: "family",
+  enterprise: "enterprise",
+};
+
+/**
+ * Parses a raw plan tier string into canonical NEXORA plan IDs, preserving legacy
+ * "basic"/"starter" aliases as "free" and returning null for unknown tiers.
+ */
+export function parsePlanTier(raw: unknown): PlanTier | null {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.trim().toLowerCase();
+  return PLAN_TIER_ALIASES[normalized] ?? null;
+}
+
+/**
+ * Normalizes a raw plan tier string into canonical NEXORA plan IDs with a safe fallback.
+ */
+export function normalizePlanTier(raw: unknown, fallback: PlanTier = "free"): PlanTier {
+  return parsePlanTier(raw) ?? fallback;
+}
+
 export interface PlanConfig {
   id: PlanTier;
   displayName: string;

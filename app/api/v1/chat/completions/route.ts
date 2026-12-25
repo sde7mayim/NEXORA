@@ -4,6 +4,7 @@ import { resolveServerAuth } from "@/lib/auth/server-auth";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { ModelRouter } from "@/lib/ai/router";
 import { TelemetryLogger } from "@/lib/telemetry/logger";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 export async function POST(req: NextRequest) {
   // 1. Authenticate API Key with chat:write scope
@@ -18,6 +19,8 @@ export async function POST(req: NextRequest) {
   const startTime = context.startTime;
 
   try {
+    await ensureFreshAdminConfig();
+
     let body: any;
     try {
       body = await req.json();
@@ -45,6 +48,27 @@ export async function POST(req: NextRequest) {
       ownerAuth.isAuthenticated && ownerAuth.userId === context.userId
         ? ownerAuth.planTier
         : "free";
+
+    const planConfig = EntitlementEngine.getPlanConfig(resolvedPlan);
+    const maxContextChars = Math.max(4000, (planConfig.maxContextTokens || 32000) * 4);
+    const totalChars = messages.reduce(
+      (sum: number, m: { content?: unknown }) =>
+        sum + (typeof m?.content === "string" ? m.content.length : 0),
+      0
+    );
+    if (totalChars > maxContextChars) {
+      recordRequestUsage(context, endpoint, 400, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: `Prompt exceeds your '${planConfig.displayName}' context limit (${planConfig.maxContextTokens} tokens).`,
+            type: "invalid_request_error",
+            code: "context_length_exceeded",
+          },
+        },
+        { status: 400, headers: auth.headers }
+      );
+    }
 
     // 2.1 Enforce user message quota atomically on API key endpoints as well (no quota bypass via API keys)
     let reservationId: string;
@@ -148,16 +172,61 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err) {
-    recordRequestUsage(context, endpoint, 500, 0);
+    if (isAdminConfigStorageError(err)) {
+      recordRequestUsage(context, endpoint, 503, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: err.message,
+            type: "server_error",
+            code: err.code,
+            correlation_id: correlationId,
+          },
+        },
+        { status: 503, headers: { ...auth.headers, "x-correlation-id": correlationId } }
+      );
+    }
+
+    const message = err instanceof Error ? err.message : "Completion request failed.";
+    let status = 500;
+    let errorType = "server_error";
+    let errorCode: string | undefined;
+
+    if (message.includes("[MODEL_DISABLED]")) {
+      status = 403;
+      errorType = "permission_error";
+      errorCode = "MODEL_DISABLED";
+    } else if (
+      message.includes("[PLAN_POLICY_RESTRICTION]") ||
+      message.includes("[WORKSPACE_POLICY_RESTRICTION]") ||
+      message.includes("[SPEND_LIMIT_EXCEEDED]") ||
+      message.includes("requires a Pro") ||
+      message.includes("not available on your")
+    ) {
+      status = 403;
+      errorType = "permission_error";
+      errorCode = "PLAN_RESTRICTED";
+    } else if (message.includes("[PROVIDER_NOT_CONFIGURED]")) {
+      status = 503;
+      errorType = "provider_error";
+      errorCode = "NOT_CONFIGURED";
+    } else if (message.includes("Unrecognized model selection")) {
+      status = 400;
+      errorType = "invalid_request_error";
+      errorCode = "UNSUPPORTED_MODEL";
+    }
+
+    recordRequestUsage(context, endpoint, status, 0);
     return NextResponse.json(
       {
         error: {
-          message: (err as Error).message,
-          type: "server_error",
+          message,
+          type: errorType,
+          ...(errorCode ? { code: errorCode } : {}),
           correlation_id: correlationId,
         },
       },
-      { status: 500, headers: { ...auth.headers, "x-correlation-id": correlationId } }
+      { status, headers: { ...auth.headers, "x-correlation-id": correlationId } }
     );
   }
 }

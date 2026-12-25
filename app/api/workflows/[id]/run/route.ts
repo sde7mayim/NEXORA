@@ -3,6 +3,7 @@ import { WorkflowEngine } from "@/lib/workflows/workflow-engine";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { PlanTier } from "@/lib/entitlements/types";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 export async function POST(
   req: NextRequest,
@@ -13,6 +14,8 @@ export async function POST(
     if (!auth.isAuthenticated || auth.errorResponse) {
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    await ensureFreshAdminConfig();
 
     const planConfig = EntitlementEngine.getPlanConfig(auth.planTier as PlanTier);
     if (!planConfig.agentEnabled) {
@@ -46,6 +49,9 @@ export async function POST(
 
     return NextResponse.json({ run: runState });
   } catch (err) {
+    if (isAdminConfigStorageError(err)) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 503 });
+    }
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
 }

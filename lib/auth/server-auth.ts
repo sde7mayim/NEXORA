@@ -14,7 +14,7 @@ import { SupabaseClient } from "@supabase/supabase-js";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { createAdminClient, getSupabaseConfig } from "@/lib/supabase/admin";
 import { ApiKeyService, ApiKeyScope } from "@/lib/developer/api-keys";
-import { PlanTier } from "@/lib/entitlements/types";
+import { PlanTier, parsePlanTier, normalizePlanTier } from "@/lib/entitlements/types";
 
 export interface ResolvedServerAuth {
   isAuthenticated: boolean;
@@ -33,7 +33,6 @@ export interface ResolveAuthOptions {
   requiredScope?: ApiKeyScope;
 }
 
-const VALID_PLAN_TIERS = new Set(["free", "pro", "enterprise", "family"]);
 const VALID_ORG_ROLES = new Set(["owner", "admin", "member"]);
 
 /**
@@ -66,9 +65,9 @@ async function resolveCanonicalAccountAttributes(
       .maybeSingle();
 
     if (sub?.plan_id) {
-      const rawTier = String(sub.plan_id).toLowerCase();
-      if (VALID_PLAN_TIERS.has(rawTier)) {
-        planTier = rawTier as PlanTier;
+      const parsedTier = parsePlanTier(sub.plan_id);
+      if (parsedTier) {
+        planTier = parsedTier;
         planResolved = true;
       }
     }
@@ -111,9 +110,9 @@ async function resolveCanonicalAccountAttributes(
         .maybeSingle();
 
       if (!planResolved && profile?.plan_tier) {
-        const rawTier = String(profile.plan_tier).toLowerCase();
-        if (VALID_PLAN_TIERS.has(rawTier)) {
-          planTier = rawTier as PlanTier;
+        const parsedTier = parsePlanTier(profile.plan_tier);
+        if (parsedTier) {
+          planTier = parsedTier;
         }
       }
       if (!orgResolved && profile?.organisation_id) {
@@ -263,7 +262,7 @@ export async function resolveServerAuth(
 
     resolvedUserId = testUserHeader || "usr_test_verified";
     resolvedEmail = "test@nexora.internal";
-    resolvedPlanTier = (testPlanHeader as PlanTier) || "free";
+    resolvedPlanTier = normalizePlanTier(testPlanHeader, "free");
     resolvedRole = (testRoleHeader as any) || "user";
     resolvedOrgId = testOrgHeader || "";
     authMethod = "test_fixture";

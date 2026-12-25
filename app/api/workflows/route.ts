@@ -3,6 +3,7 @@ import { WorkflowEngine } from "@/lib/workflows/workflow-engine";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { PlanTier } from "@/lib/entitlements/types";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 export async function GET(req: NextRequest) {
   try {
@@ -27,6 +28,8 @@ export async function POST(req: NextRequest) {
     if (!auth.isAuthenticated || auth.errorResponse) {
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    await ensureFreshAdminConfig();
 
     const body = await req.json();
     const { name, description, steps, toolAllowlist } = body;
@@ -62,6 +65,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ workflow }, { status: 201 });
   } catch (err) {
+    if (isAdminConfigStorageError(err)) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 503 });
+    }
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
 }

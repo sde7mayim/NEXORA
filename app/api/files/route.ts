@@ -4,6 +4,7 @@ import { DocumentParser } from "@/lib/files/document-parser";
 import { ConversationDocumentStore } from "@/lib/files/document-store";
 import { PlanTier } from "@/lib/entitlements/types";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,6 +13,8 @@ export async function POST(req: NextRequest) {
     if (!auth.isAuthenticated || auth.errorResponse) {
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    await ensureFreshAdminConfig();
 
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
@@ -79,6 +82,9 @@ export async function POST(req: NextRequest) {
       warning: parsed.warning,
     });
   } catch (err) {
+    if (isAdminConfigStorageError(err)) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 503 });
+    }
     return NextResponse.json(
       { error: (err as Error).message || "File processing error" },
       { status: 500 }

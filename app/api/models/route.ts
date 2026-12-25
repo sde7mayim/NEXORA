@@ -2,15 +2,26 @@ import { NextRequest, NextResponse } from "next/server";
 import { ModelRegistry } from "@/lib/ai/model-registry";
 import { ModelRouter } from "@/lib/ai/router";
 import { ProviderStatusService, AIProviderKey } from "@/lib/ai/provider-status";
-import { PlanTier } from "@/lib/entitlements/types";
+import { PlanTier, normalizePlanTier } from "@/lib/entitlements/types";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
-import { ensureAdminConfigLoaded } from "@/lib/admin/model-admin";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 export async function GET(req: NextRequest) {
-  ensureAdminConfigLoaded();
+  try {
+    await ensureFreshAdminConfig();
+  } catch (error) {
+    if (isAdminConfigStorageError(error)) {
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: 503 }
+      );
+    }
+    throw error;
+  }
+
   const auth = await resolveServerAuth(req, { requireAuth: false });
-  const plan = (auth.isAuthenticated ? auth.planTier : "free") as PlanTier;
+  const plan = normalizePlanTier(auth.isAuthenticated ? auth.planTier : "free") as PlanTier;
 
   const eligible = ModelRegistry.getEligibleModelsForPlan(plan);
   const providerStatuses = ProviderStatusService.getSafeStatusSummary();

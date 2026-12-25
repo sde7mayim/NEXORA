@@ -7,6 +7,7 @@ import { ImageProviderType } from "@/lib/ai/creative/image-provider-adapter";
 import { ModelRegistry } from "@/lib/ai/model-registry";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 const ImageGenerationSchema = z.object({
   prompt: z.string().min(1, "prompt is required"),
@@ -121,6 +122,8 @@ export async function POST(req: NextRequest) {
         }
       );
     }
+
+    await ensureFreshAdminConfig();
 
     // 4. Resolve canonical plan & validate registry model selection (no silent model substitution)
     const ownerAuth = await resolveServerAuth(req, { requireAuth: false });
@@ -276,6 +279,19 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     if (reservationId) {
       await EntitlementEngine.releaseReservation(reservationId).catch(() => {});
+    }
+    if (isAdminConfigStorageError(err)) {
+      recordRequestUsage(context, endpoint, 503, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: err.message,
+            type: "server_error",
+            code: err.code,
+          },
+        },
+        { status: 503, headers: auth.headers }
+      );
     }
     const errorMsg = (err as Error).message || "Internal server error during image generation.";
     recordRequestUsage(context, endpoint, 500, 0);
