@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { WorkspaceService } from "@/lib/workspaces/workspace-service";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { EntitlementEngine } from "@/lib/entitlements/engine";
+import { PlanTier } from "@/lib/entitlements/types";
 
 export async function GET(req: NextRequest) {
   try {
@@ -21,6 +23,17 @@ export async function POST(req: NextRequest) {
     const auth = await resolveServerAuth(req, { requireAuth: true });
     if (!auth.isAuthenticated || auth.errorResponse) {
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const planConfig = EntitlementEngine.getPlanConfig(auth.planTier as PlanTier);
+    if (!planConfig.supportsTeams) {
+      return NextResponse.json(
+        {
+          error: `Team and organization workspaces require a plan with team support (not enabled on '${planConfig.displayName}').`,
+          code: "PLAN_RESTRICTED",
+        },
+        { status: 403 }
+      );
     }
 
     const body = await req.json();

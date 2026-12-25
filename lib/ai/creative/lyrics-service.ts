@@ -14,6 +14,10 @@ export interface GenerateLyricsOptions {
   vocalStyle?: "Male" | "Female" | "Duet";
   songLength?: "short" | "standard" | "extended";
   useLiveLLM?: boolean;
+  modelSelectionId?: string;
+  userPlanId?: "free" | "pro" | "family" | "enterprise";
+  userId?: string;
+  orgId?: string;
 }
 
 export class LyricsCreativeService {
@@ -22,6 +26,11 @@ export class LyricsCreativeService {
    * Throws NOT_CONFIGURED error if no text provider API key is present.
    */
   static async generateLyricsWithLLM(options: GenerateLyricsOptions): Promise<CreativeArtifact> {
+    const cleanTheme = typeof options.theme === "string" ? options.theme.trim() : "";
+    if (!cleanTheme) {
+      throw new Error("Lyrics theme or prompt must be a non-empty string.");
+    }
+
     const configured = ProviderStatusService.getConfiguredProviders();
     if (configured.length === 0) {
       throw new Error(
@@ -30,23 +39,29 @@ export class LyricsCreativeService {
     }
 
     const {
-      theme,
       language = "English",
       genre = "Pop / Modern Melody",
       mood = "Inspiring",
       vocalStyle = "Duet",
       songLength = "standard",
+      modelSelectionId = "nexora-lyrics",
+      userPlanId = "free",
+      userId,
+      orgId,
     } = options;
 
     const systemPrompt = `You are a professional songwriter. Write original lyrics for a song based on the user's prompt.
-Format the lyrics with clear section headers like [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro].
-Output must contain only the song lyrics with section headers.`;
+Start with an optional "Title: <Song Title>" line, then format the lyrics with clear section headers like [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro].
+If writing in Tamil, use authentic Tamil Unicode script and Tamil musical section names where fitting (e.g. [Pallavi], [Chorus], [Charanam]).
+Output must contain only the title (optional) and song lyrics with section headers—no explanations or markdown code fences.`;
 
-    const userPrompt = `Theme: ${theme}\nLanguage: ${language}\nGenre: ${genre}\nMood: ${mood}\nVocal Style: ${vocalStyle}\nLength: ${songLength}`;
+    const userPrompt = `Theme: ${cleanTheme}\nLanguage: ${language}\nGenre: ${genre}\nMood: ${mood}\nVocal Style: ${vocalStyle}\nLength: ${songLength}`;
 
     const response = await ModelRouter.generateWithFallback({
-      modelSelectionId: "nexora-core",
-      userPlanId: "pro",
+      modelSelectionId,
+      userPlanId,
+      userId,
+      orgId,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt },
@@ -55,20 +70,24 @@ Output must contain only the song lyrics with section headers.`;
       maxTokens: 1500,
     });
 
-    const rawText = response.content || "";
-    if (!rawText.trim()) {
+    const sanitizedText = (response.content || "")
+      .replace(/^```[a-z]*\s*/gim, "")
+      .replace(/```$/gim, "")
+      .trim();
+
+    if (!sanitizedText) {
       throw new Error("Upstream AI model provider returned empty lyrics output.");
     }
 
-    const sections = this.parseSectionsFromText(rawText);
-    const title = this.extractTitleFromText(rawText, theme);
+    const sections = this.parseSectionsFromText(sanitizedText);
+    const title = this.extractTitleFromText(sanitizedText, cleanTheme);
 
     const lyricsMetadata: CreativeLyricsMetadata = {
       title,
       language,
       genre,
       mood,
-      theme,
+      theme: cleanTheme,
       vocalStyle,
       tempoBpm: 84,
       keySignature: "C Major",
@@ -95,11 +114,15 @@ Output must contain only the song lyrics with section headers.`;
     let currentType: CreativeLyricsSection["type"] = "verse";
     let currentLines: string[] = [];
 
-    const sectionRegex = /^\[?(Intro|Verse\s*\d*|Pre-Chorus|Chorus|Bridge|Hook|Outro)\]?:?$/i;
+    const sectionRegex =
+      /^(?:#{1,4}\s*|\*\*)?\[?(Intro|Verse\s*\d*|Pre-Chorus|Chorus|Bridge|Hook|Outro|Pallavi|Anupallavi|Charanam\s*\d*|பல்லவி|அனுபல்லவி|சரணம்\s*\d*)\]?:?(?:\*\*)?$/i;
 
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) continue;
+      if (/^Title:\s*/i.test(line) && sections.length === 0 && currentLines.length === 0) {
+        continue;
+      }
 
       const match = line.match(sectionRegex);
       if (match) {
@@ -107,12 +130,18 @@ Output must contain only the song lyrics with section headers.`;
           sections.push({ type: currentType, label: currentLabel, lines: [...currentLines] });
           currentLines = [];
         }
-        currentLabel = match[1];
+        currentLabel = match[1].trim();
         const lower = currentLabel.toLowerCase();
         if (lower.includes("intro")) currentType = "intro";
         else if (lower.includes("pre-chorus")) currentType = "pre-chorus";
-        else if (lower.includes("chorus") || lower.includes("hook")) currentType = "chorus";
-        else if (lower.includes("bridge")) currentType = "bridge";
+        else if (
+          lower.includes("chorus") ||
+          lower.includes("hook") ||
+          lower.includes("anupallavi") ||
+          lower.includes("அனுபல்லவி")
+        ) {
+          currentType = "chorus";
+        } else if (lower.includes("bridge")) currentType = "bridge";
         else if (lower.includes("outro")) currentType = "outro";
         else currentType = "verse";
       } else {
@@ -133,8 +162,9 @@ Output must contain only the song lyrics with section headers.`;
 
   static extractTitleFromText(text: string, fallback: string): string {
     const firstLine = text.split("\n")[0]?.trim();
-    if (firstLine && firstLine.length < 50 && !firstLine.startsWith("[")) {
-      return firstLine.replace(/^Title:\s*/i, "").replace(/^"|"$/g, "");
+    if (firstLine && firstLine.length < 70 && !firstLine.startsWith("[")) {
+      const cleaned = firstLine.replace(/^(?:#{1,3}\s*)?(?:Title:\s*)?/i, "").replace(/^["*]+|["*]+$/g, "").trim();
+      if (cleaned) return cleaned;
     }
     return fallback.length > 40 ? `${fallback.slice(0, 37)}...` : fallback;
   }
@@ -143,7 +173,7 @@ Output must contain only the song lyrics with section headers.`;
    * Generates completely original, non-infringing song lyrics with musical structure.
    */
   static async generateLyrics(options: GenerateLyricsOptions): Promise<CreativeArtifact> {
-    if (options.useLiveLLM) {
+    if (options.useLiveLLM || (process.env.NODE_ENV !== "test" && options.useLiveLLM !== false)) {
       return this.generateLyricsWithLLM(options);
     }
     const {

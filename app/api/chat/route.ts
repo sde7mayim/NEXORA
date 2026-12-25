@@ -440,6 +440,7 @@ CORE RESPONSE GUIDELINES:
               seed: cOptions.seed,
               variationInstruction: cOptions.variationInstruction as string,
               provider: cOptions.provider,
+              userId,
             })
             : await ImageCreativeService.generateImage({
               prompt: cPrompt || "High resolution visual",
@@ -457,16 +458,30 @@ CORE RESPONSE GUIDELINES:
           );
 
           let origUrl = cOptions.originalImageUrl || firstImg?.content;
+          let rootOriginalUrl = cOptions.originalRootImageUrl || origUrl;
+          let parentArtifactId = cOptions.parentArtifactId as string | undefined;
+          let previousHistory = (cOptions.previousHistory as any[]) || [];
 
-          // If no image in current turn, check if the previous message had a generated image
-          if (!origUrl && messages.length >= 2) {
+          // If no image in current turn, check previous messages for the latest generated/edited image
+          if (messages.length >= 2) {
             for (let i = messages.length - 2; i >= 0; i--) {
               const prevMsg = messages[i];
               const prevArt = (prevMsg as any).creativeArtifacts?.find(
-                (a: any) => a.type === "image" || a.type === "edited-image"
+                (a: any) => (a.type === "image" || a.type === "edited-image") && (a.mediaUrl || a.persistentUrl)
               );
-              if (prevArt?.mediaUrl) {
-                origUrl = prevArt.mediaUrl;
+              if (prevArt) {
+                if (!origUrl) {
+                  origUrl = prevArt.mediaUrl || prevArt.persistentUrl;
+                }
+                if (!rootOriginalUrl) {
+                  rootOriginalUrl = prevArt.imageMetadata?.originalImagePreviewUrl || origUrl;
+                }
+                if (!parentArtifactId) {
+                  parentArtifactId = prevArt.id;
+                }
+                if (previousHistory.length === 0 && Array.isArray(prevArt.imageMetadata?.editHistory)) {
+                  previousHistory = prevArt.imageMetadata.editHistory;
+                }
                 break;
               }
             }
@@ -487,7 +502,7 @@ CORE RESPONSE GUIDELINES:
                 aspectRatio: "1:1",
                 provider: "Nexora Image Processor",
                 editInstruction: cPrompt || "Edit image",
-                editOperation: cOptions.operation || cOptions.editOperation || "remove-bg",
+                editOperation: cOptions.operation || cOptions.editOperation || "custom",
               },
             };
             retrievedCreativeArtifacts.push(noImageArt);
@@ -495,11 +510,18 @@ CORE RESPONSE GUIDELINES:
             const art = await ImageCreativeService.editImage({
               originalImageUrl: origUrl,
               instruction: cPrompt || cOptions.instruction || "Enhance image",
-              operation: cOptions.operation || cOptions.editOperation || "remove-bg",
+              operation: cOptions.operation || cOptions.editOperation || "custom",
               targetBackground: cOptions.targetBackground,
               aspectRatio: cOptions.aspectRatio || "1:1",
+              provider: cOptions.provider,
+              parentArtifactId,
+              version: cOptions.version || previousHistory.length + 1,
+              previousHistory,
               userId,
             });
+            if (art.imageMetadata && rootOriginalUrl) {
+              art.imageMetadata.originalImagePreviewUrl = rootOriginalUrl;
+            }
             retrievedCreativeArtifacts.push(art);
           }
         } else if (cType === "lyrics") {
@@ -510,6 +532,11 @@ CORE RESPONSE GUIDELINES:
             mood: cOptions.mood || "Love",
             vocalStyle: cOptions.vocalStyle || "Duet",
             songLength: cOptions.songLength || "standard",
+            useLiveLLM: process.env.NODE_ENV !== "test",
+            modelSelectionId: "nexora-lyrics",
+            userPlanId: planTier,
+            userId,
+            orgId: auth.orgId,
           });
           retrievedCreativeArtifacts.push(art);
         } else if (cType === "music") {
@@ -527,6 +554,9 @@ CORE RESPONSE GUIDELINES:
             durationSeconds: cOptions.durationSeconds || 28,
             provider: cOptions.provider,
             userId,
+            userPlanId: planTier,
+            orgId: auth.orgId,
+            useLiveLLM: process.env.NODE_ENV !== "test",
           });
           retrievedCreativeArtifacts.push(art);
         } else if (cType === "video") {
@@ -534,6 +564,8 @@ CORE RESPONSE GUIDELINES:
             prompt: cPrompt || "Scenic cinematic video",
             durationSeconds: (cOptions.durationSeconds as number) || 5,
             aspectRatio: (cOptions.aspectRatio as string) || "16:9",
+            provider: cOptions.provider,
+            seed: cOptions.seed,
             userId,
           });
           retrievedCreativeArtifacts.push(art);
@@ -648,7 +680,11 @@ CORE RESPONSE GUIDELINES:
               );
             }
 
-            await EntitlementEngine.reconcileReservation(reservationId);
+            if (primaryArt.status === "ready" || primaryArt.status === "success") {
+              await EntitlementEngine.reconcileReservation(reservationId);
+            } else {
+              await EntitlementEngine.releaseReservation(reservationId);
+            }
             controller.close();
           } catch (streamErr) {
             await EntitlementEngine.releaseReservation(reservationId);
@@ -671,7 +707,37 @@ CORE RESPONSE GUIDELINES:
       });
     }
 
-    // 9. Stream AI response with intelligent model orchestrator
+    // 9. Enforce plan context limit cleanly & stream AI response with orchestrator
+    const planConfig = EntitlementEngine.getPlanConfig(planTier);
+    const maxContextChars = Math.max(4000, (planConfig.maxContextTokens || 32000) * 4);
+    let totalContextChars = contextualMessages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
+    if (totalContextChars > maxContextChars && contextualMessages.length > 2) {
+      // Preserve system prompts and latest user turn; trim oldest non-system history turns first
+      const trimmed: typeof contextualMessages = [];
+      const systemMsgs = contextualMessages.filter((m) => m.role === "system");
+      const nonSystemMsgs = contextualMessages.filter((m) => m.role !== "system");
+      const latestUser = nonSystemMsgs[nonSystemMsgs.length - 1];
+      let budget =
+        maxContextChars -
+        systemMsgs.reduce((s, m) => s + (m.content?.length || 0), 0) -
+        (latestUser?.content?.length || 0);
+      const keptHistory: typeof contextualMessages = [];
+      for (let idx = nonSystemMsgs.length - 2; idx >= 0; idx--) {
+        const msg = nonSystemMsgs[idx];
+        const len = msg.content?.length || 0;
+        if (budget - len >= 0) {
+          keptHistory.unshift(msg);
+          budget -= len;
+        } else {
+          break;
+        }
+      }
+      trimmed.push(...systemMsgs, ...keptHistory);
+      if (latestUser) trimmed.push(latestUser);
+      contextualMessages.splice(0, contextualMessages.length, ...trimmed);
+      totalContextChars = maxContextChars;
+    }
+
     const orchestration = await ModelOrchestrator.orchestrateStream({
       modelSelectionId,
       messages: contextualMessages,
@@ -679,6 +745,7 @@ CORE RESPONSE GUIDELINES:
       maxTokens,
       userId,
       userPlanId: planTier,
+      orgId: auth.orgId,
       fileContexts: docResult.targetDocument ? [docResult.targetDocument.fileName] : undefined,
     });
 

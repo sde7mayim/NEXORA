@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import fs from "fs";
 import path from "path";
 import { ImageCreativeService } from "@/lib/ai/creative/image-service";
@@ -54,7 +54,9 @@ describe("REAL-WORLD FUNCTIONAL VALIDATION — AI CREATIVE STUDIO", () => {
 
       expect(artifact.imageMetadata?.aspectRatio).toBe("16:9");
       expect(artifact.imageMetadata?.resolution).toBe("1024x576");
-      expect(artifact.imageMetadata?.revisedPrompt).toContain("cinematic lighting");
+      expect(artifact.imageMetadata?.revisedPrompt).toBe(
+        "Misty pine mountains at sunrise with golden light rays piercing morning fog, 8k cinematic"
+      );
     });
 
     it("should generate a Tamil-themed cultural illustration in 9:16 vertical portrait", async () => {
@@ -97,73 +99,65 @@ describe("REAL-WORLD FUNCTIONAL VALIDATION — AI CREATIVE STUDIO", () => {
       }
     });
 
-    it("should perform background removal and output a real composited graphic with transparent pattern", async () => {
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: realPhotoDataUrl,
-        instruction: "Remove the background and make it transparent",
-        operation: "remove-bg",
-      });
+    it("returns honest unsupported status instead of fake SVG overlay when unconfigured", async () => {
+      const origGemini = process.env.GEMINI_API_KEY;
+      const origOpenai = process.env.OPENAI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      try {
+        const artifact = await ImageCreativeService.editImage({
+          originalImageUrl: realPhotoDataUrl,
+          instruction: "Remove the background and make it transparent",
+          operation: "remove-bg",
+        });
 
-      expect(artifact.type).toBe("edited-image");
-      expect(artifact.status).toBe("ready");
-      expect(artifact.imageMetadata?.editOperation).toBe("remove-bg");
-
-      // Verify the output contains the original image as input
-      const svgDecoded = decodeURIComponent(artifact.mediaUrl?.replace("data:image/svg+xml;charset=utf-8,", "") || "");
-      expect(svgDecoded).toContain(realPhotoDataUrl.slice(0, 40));
-      // Verify transparency checkerboard pattern exists
-      expect(svgDecoded).toContain('id="checkers"');
-      expect(svgDecoded).toContain("NEXORA • BACKGROUND REMOVED");
+        expect(artifact.type).toBe("edited-image");
+        expect(artifact.status).toBe("unsupported");
+        expect(artifact.mediaUrl).toBeUndefined();
+        expect(artifact.imageMetadata?.editOperation).toBe("remove-bg");
+        expect(artifact.imageMetadata?.originalImagePreviewUrl).toBe(realPhotoDataUrl);
+      } finally {
+        if (origGemini) process.env.GEMINI_API_KEY = origGemini;
+        if (origOpenai) process.env.OPENAI_API_KEY = origOpenai;
+      }
     });
 
-    it("should perform background replacement with custom scene", async () => {
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: realPhotoDataUrl,
-        instruction: "Replace background with a tropical beach at sunset",
-        operation: "replace-bg",
-        targetBackground: "beach",
-      });
+    it("performs provider-backed background replacement, colorize, stylize, and restore without SVG watermarks", async () => {
+      const editedPngB64 = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]),
+        Buffer.alloc(256, 0x44),
+      ]).toString("base64");
+      const origGemini = process.env.GEMINI_API_KEY;
+      process.env.GEMINI_API_KEY = "AIzaSyTestEditRealWorldKey01";
+      const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ inlineData: { mimeType: "image/png", data: editedPngB64 } }] } },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
 
-      expect(artifact.imageMetadata?.editOperation).toBe("replace-bg");
-      const svgDecoded = decodeURIComponent(artifact.mediaUrl?.replace("data:image/svg+xml;charset=utf-8,", "") || "");
-      expect(svgDecoded).toContain("linear-gradient(180deg, #38bdf8 0%, #fde047 70%, #d97706 100%)");
-      expect(svgDecoded).toContain("NEXORA • BACKGROUND REPLACED");
-    });
-
-    it("should perform color grading and color alterations", async () => {
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: realPhotoDataUrl,
-        instruction: "Colorize and shift lighting mood",
-        operation: "colorize",
-      });
-
-      const svgDecoded = decodeURIComponent(artifact.mediaUrl?.replace("data:image/svg+xml;charset=utf-8,", "") || "");
-      expect(svgDecoded).toContain('id="colorizeFilter"');
-      expect(svgDecoded).toContain("feColorMatrix");
-    });
-
-    it("should apply artistic style transfer", async () => {
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: realPhotoDataUrl,
-        instruction: "Turn into an artistic stylized painting",
-        operation: "stylize",
-      });
-
-      const svgDecoded = decodeURIComponent(artifact.mediaUrl?.replace("data:image/svg+xml;charset=utf-8,", "") || "");
-      expect(svgDecoded).toContain('id="artisticFilter"');
-      expect(svgDecoded).toContain("feComponentTransfer");
-    });
-
-    it("should perform clarity enhancement and photo restoration", async () => {
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: realPhotoDataUrl,
-        instruction: "Enhance clarity and restore details",
-        operation: "restore",
-      });
-
-      const svgDecoded = decodeURIComponent(artifact.mediaUrl?.replace("data:image/svg+xml;charset=utf-8,", "") || "");
-      expect(svgDecoded).toContain('id="restoreFilter"');
-      expect(svgDecoded).toContain("feConvolveMatrix");
+      try {
+        for (const op of ["replace-bg", "colorize", "stylize", "restore"] as const) {
+          const artifact = await ImageCreativeService.editImage({
+            originalImageUrl: realPhotoDataUrl,
+            instruction: `Execute ${op} edit`,
+            operation: op,
+            targetBackground: op === "replace-bg" ? "beach" : undefined,
+          });
+          expect(artifact.status).toBe("ready");
+          expect(artifact.imageMetadata?.editOperation).toBe(op);
+          expect(artifact.mediaUrl?.startsWith("data:image/png;base64,")).toBe(true);
+          expect(artifact.mediaUrl).not.toContain("data:image/svg+xml");
+        }
+      } finally {
+        spy.mockRestore();
+        if (origGemini) process.env.GEMINI_API_KEY = origGemini;
+        else delete process.env.GEMINI_API_KEY;
+      }
     });
   });
 

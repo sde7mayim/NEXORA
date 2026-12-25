@@ -31,7 +31,7 @@ export interface MusicGenerationResult {
   provider: string;
   model?: string;
   durationSeconds: number;
-  format: "audio/wav" | "audio/mp3";
+  format: "audio/wav" | "audio/mp3" | "audio/mpeg" | "audio/aac";
   isInstrumental: boolean;
 }
 
@@ -45,6 +45,22 @@ export type MusicProviderType =
   | "elevenlabs"
   | "none";
 
+function isConfiguredApiSecret(rawValue: string | undefined): rawValue is string {
+  if (!rawValue) return false;
+  const trimmed = rawValue.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    !lower.includes("placeholder") &&
+    !lower.includes("...your-") &&
+    !lower.includes("your-suno-key") &&
+    !lower.includes("your-udio-key") &&
+    !lower.includes("your-replicate-token") &&
+    !lower.includes("your-elevenlabs-key") &&
+    !lower.includes("your-hf-token")
+  );
+}
+
 export class MusicProviderAdapter {
   /**
    * Checks whether a specific music generation provider is configured with required API credentials.
@@ -54,26 +70,25 @@ export class MusicProviderAdapter {
       case "huggingface":
         return HuggingFaceMusicAdapter.isConfigured();
       case "suno":
-        return Boolean(process.env.SUNO_API_KEY);
+        return isConfiguredApiSecret(process.env.SUNO_API_KEY);
       case "udio":
-        return Boolean(process.env.UDIO_API_KEY);
+        return isConfiguredApiSecret(process.env.UDIO_API_KEY);
       case "replicate":
-        return Boolean(process.env.REPLICATE_API_TOKEN);
+        return isConfiguredApiSecret(process.env.REPLICATE_API_TOKEN);
       case "elevenlabs":
-        return Boolean(process.env.ELEVENLABS_API_KEY);
+        return isConfiguredApiSecret(process.env.ELEVENLABS_API_KEY);
       case "synthesizer":
         // Built-in synthesizer is available unless explicitly disabled
         return process.env.ENABLE_BUILTIN_SYNTHESIZER !== "false";
       case "none":
         return false;
       case "auto":
-        // Auto resolves to any configured provider or built-in synthesizer
         return (
           HuggingFaceMusicAdapter.isConfigured() ||
-          Boolean(process.env.SUNO_API_KEY) ||
-          Boolean(process.env.REPLICATE_API_TOKEN) ||
-          Boolean(process.env.ELEVENLABS_API_KEY) ||
-          process.env.ENABLE_BUILTIN_SYNTHESIZER !== "false"
+          isConfiguredApiSecret(process.env.SUNO_API_KEY) ||
+          isConfiguredApiSecret(process.env.REPLICATE_API_TOKEN) ||
+          isConfiguredApiSecret(process.env.ELEVENLABS_API_KEY) ||
+          (process.env.NODE_ENV === "test" && process.env.ENABLE_BUILTIN_SYNTHESIZER !== "false")
         );
       default:
         return false;
@@ -96,19 +111,19 @@ export class MusicProviderAdapter {
       return { provider: "huggingface", isConfigured: configured, missingKeyName: configured ? undefined : "HF_TOKEN" };
     }
     if (target === "suno") {
-      const configured = Boolean(process.env.SUNO_API_KEY);
+      const configured = isConfiguredApiSecret(process.env.SUNO_API_KEY);
       return { provider: "suno", isConfigured: configured, missingKeyName: configured ? undefined : "SUNO_API_KEY" };
     }
     if (target === "udio") {
-      const configured = Boolean(process.env.UDIO_API_KEY);
+      const configured = isConfiguredApiSecret(process.env.UDIO_API_KEY);
       return { provider: "udio", isConfigured: configured, missingKeyName: configured ? undefined : "UDIO_API_KEY" };
     }
     if (target === "replicate") {
-      const configured = Boolean(process.env.REPLICATE_API_TOKEN);
+      const configured = isConfiguredApiSecret(process.env.REPLICATE_API_TOKEN);
       return { provider: "replicate", isConfigured: configured, missingKeyName: configured ? undefined : "REPLICATE_API_TOKEN" };
     }
     if (target === "elevenlabs") {
-      const configured = Boolean(process.env.ELEVENLABS_API_KEY);
+      const configured = isConfiguredApiSecret(process.env.ELEVENLABS_API_KEY);
       return { provider: "elevenlabs", isConfigured: configured, missingKeyName: configured ? undefined : "ELEVENLABS_API_KEY" };
     }
     if (target === "none") {
@@ -123,9 +138,9 @@ export class MusicProviderAdapter {
     if (HuggingFaceMusicAdapter.isConfigured() && process.env.NODE_ENV !== "test") {
       return { provider: "huggingface", isConfigured: true };
     }
-    if (process.env.SUNO_API_KEY) return { provider: "suno", isConfigured: true };
-    if (process.env.REPLICATE_API_TOKEN) return { provider: "replicate", isConfigured: true };
-    if (process.env.ELEVENLABS_API_KEY) return { provider: "elevenlabs", isConfigured: true };
+    if (isConfiguredApiSecret(process.env.SUNO_API_KEY)) return { provider: "suno", isConfigured: true };
+    if (isConfiguredApiSecret(process.env.REPLICATE_API_TOKEN)) return { provider: "replicate", isConfigured: true };
+    if (isConfiguredApiSecret(process.env.ELEVENLABS_API_KEY)) return { provider: "elevenlabs", isConfigured: true };
 
     // In unit test runner (NODE_ENV === "test"), allow built-in algorithmic synthesizer
     if (process.env.NODE_ENV === "test") {
@@ -187,7 +202,7 @@ export class MusicProviderAdapter {
     const apiKey = process.env.SUNO_API_KEY;
     const apiUrl = process.env.SUNO_API_URL || "https://api.suno.ai/v1/generate";
 
-    if (!apiKey) {
+    if (!isConfiguredApiSecret(apiKey)) {
       throw new Error("SUNO_API_KEY is not configured in environment variables.");
     }
 
@@ -233,7 +248,7 @@ export class MusicProviderAdapter {
    */
   private static async generateWithReplicateMusicGen(params: MusicTrackParams): Promise<MusicGenerationResult> {
     const token = process.env.REPLICATE_API_TOKEN;
-    if (!token) {
+    if (!isConfiguredApiSecret(token)) {
       throw new Error("REPLICATE_API_TOKEN is not configured in environment variables.");
     }
 
@@ -280,7 +295,7 @@ export class MusicProviderAdapter {
    */
   private static async generateWithElevenLabs(params: MusicTrackParams): Promise<MusicGenerationResult> {
     const apiKey = process.env.ELEVENLABS_API_KEY;
-    if (!apiKey) {
+    if (!isConfiguredApiSecret(apiKey)) {
       throw new Error("ELEVENLABS_API_KEY is not configured in environment variables.");
     }
 

@@ -4,6 +4,7 @@ import { GeminiAdapter } from "./providers/gemini-adapter";
 import { ModelRegistry } from "./model-registry";
 import { ProviderStatusService, ProviderKey } from "./provider-status";
 import { WorkspaceService } from "../workspaces/workspace-service";
+import { EntitlementEngine } from "../entitlements/engine";
 import {
   ChatChunk,
   ChatCompletionRequest,
@@ -53,12 +54,35 @@ export class ModelRouter {
       }
     }
 
-    // 1. Check if selection is an external model ID directly (e.g., "anthropic:claude-3-5-sonnet")
-    const directExternal = ModelRegistry.getExternalModel(selectionId);
-    if (directExternal) {
-      if (userPlan === "free" && directExternal.id !== "openai:gpt-4o-mini") {
+    // 0b. Enforce central configurable plan model allowlists if configured by admin
+    const planConfig = EntitlementEngine.getPlanConfig(userPlan);
+    if (planConfig.allowedModels && planConfig.allowedModels.length > 0) {
+      const allowedByPlanAdmin = planConfig.allowedModels.some(
+        (allowed) => allowed === selectionId || selectionId.startsWith(`${allowed}@`)
+      );
+      if (!allowedByPlanAdmin) {
         throw new Error(
-          `Model '${directExternal.displayName}' requires a Pro or Enterprise subscription.`
+          `[PLAN_POLICY_RESTRICTION] Model '${selectionId}' is not enabled on the '${planConfig.displayName}' plan.`
+        );
+      }
+    }
+
+    // 1. Check if selection is an external model ID directly (e.g., "anthropic:claude-3-5-sonnet")
+    const maybeDisabledDirect = ModelRegistry.getEffectiveModel(selectionId, { includeDisabled: true });
+    if (maybeDisabledDirect && maybeDisabledDirect.status !== "active") {
+      throw new Error(
+        `[MODEL_DISABLED] Model '${maybeDisabledDirect.displayName}' has been disabled by an administrator.`
+      );
+    }
+
+    const directExternal = maybeDisabledDirect;
+    if (directExternal) {
+      const planAllowed = Boolean(directExternal.planEligibility?.includes(userPlan));
+      if (!planAllowed) {
+        throw new Error(
+          userPlan === "free"
+            ? `Model '${directExternal.displayName}' requires a Pro or Enterprise subscription.`
+            : `Model '${directExternal.displayName}' is not available on your '${planConfig.displayName}' subscription tier.`
         );
       }
 
@@ -110,6 +134,7 @@ export class ModelRouter {
       brandedVersion.familySlug !== "nexora-swift" &&
       brandedVersion.familySlug !== "nexora-core" &&
       brandedVersion.familySlug !== "nexora-chat" &&
+      brandedVersion.familySlug !== "nexora-lyrics" &&
       brandedVersion.familySlug !== "nexora-image" &&
       brandedVersion.familySlug !== "nexora-music"
     ) {

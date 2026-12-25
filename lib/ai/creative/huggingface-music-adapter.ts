@@ -99,12 +99,19 @@ export class HuggingFaceMusicAdapter {
         latencyMs: Date.now() - startTime,
       });
 
+      const resolvedFormat: MusicGenerationResult["format"] =
+        downloaded.mimeType === "audio/aac"
+          ? "audio/aac"
+          : downloaded.mimeType === "audio/mpeg" || downloaded.mimeType === "audio/mp3"
+          ? "audio/mp3"
+          : "audio/wav";
+
       return {
         audioUrl: downloaded.dataUri,
         provider: "Hugging Face ZeroGPU (MusicGen)",
-        model: "Meta MusicGen",
+        model: `Meta MusicGen (${spaceId})`,
         durationSeconds,
-        format: downloaded.mimeType === "audio/aac" ? "audio/mp3" : "audio/wav",
+        format: resolvedFormat,
         isInstrumental: true,
       };
     } catch (err: any) {

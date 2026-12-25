@@ -77,20 +77,27 @@ export async function POST(req: NextRequest) {
             aspectRatio: options.aspectRatio || "1:1",
             style: options.style || "cinematic",
             seed: options.seed,
+            provider: options.provider,
+            requestedModel: options.model,
             userId,
           });
           break;
 
         case "edited-image":
           if (!options.originalImageUrl) {
+            await EntitlementEngine.releaseReservation(reservationId);
             return NextResponse.json({ error: "Original image URL or base64 is required for image editing" }, { status: 400 });
           }
           artifact = await ImageCreativeService.editImage({
             originalImageUrl: options.originalImageUrl,
             instruction: prompt || options.instruction || "Enhance image",
-            operation: options.operation || "remove-bg",
+            operation: options.operation || "custom",
             targetBackground: options.targetBackground,
             aspectRatio: options.aspectRatio || "1:1",
+            provider: options.provider,
+            parentArtifactId: options.parentArtifactId,
+            version: options.version,
+            previousHistory: options.previousHistory,
             userId,
           });
           break;
@@ -103,6 +110,11 @@ export async function POST(req: NextRequest) {
             mood: options.mood || "Love",
             vocalStyle: options.vocalStyle || "Duet",
             songLength: options.songLength || "standard",
+            useLiveLLM: process.env.NODE_ENV !== "test" || Boolean(options.useLiveLLM),
+            modelSelectionId: options.model || "nexora-lyrics",
+            userPlanId: planTier as PlanTier,
+            userId,
+            orgId: auth.orgId,
           });
           break;
 
@@ -112,10 +124,15 @@ export async function POST(req: NextRequest) {
             genre: options.genre || "Tamil Melody",
             mood: options.mood || "Romantic",
             lyricsSnippet: options.lyricsSnippet,
+            fullExactLyrics: options.fullExactLyrics,
             isInstrumental: options.isInstrumental ?? true,
             tempoBpm: options.tempoBpm || 88,
             durationSeconds: options.durationSeconds || 24,
+            provider: options.provider,
             userId,
+            userPlanId: planTier as PlanTier,
+            orgId: auth.orgId,
+            useLiveLLM: process.env.NODE_ENV !== "test" || Boolean(options.useLiveLLM),
           });
           break;
 
@@ -140,17 +157,41 @@ export async function POST(req: NextRequest) {
             durationSeconds: options.durationSeconds || 5,
             aspectRatio: options.aspectRatio || "16:9",
             provider: options.provider,
+            requestedModel: options.model,
+            seed: options.seed,
             userId,
           });
           break;
+      }
+
+      if (artifact && (artifact.status === "unsupported" || artifact.status === "failed")) {
+        await EntitlementEngine.releaseReservation(reservationId);
+        return NextResponse.json(
+          {
+            success: false,
+            code: artifact.status === "unsupported" ? "NOT_CONFIGURED" : "GENERATION_FAILED",
+            error: artifact.errorMessage || "Creative operation could not be completed",
+            artifact,
+          },
+          { status: artifact.status === "unsupported" ? 503 : 500 }
+        );
       }
 
       await EntitlementEngine.reconcileReservation(reservationId);
       return NextResponse.json({ success: true, artifact });
     } catch (procErr: any) {
       await EntitlementEngine.releaseReservation(reservationId);
+      const errMsg = procErr?.message || "Creative operation failed";
+      const isNotConfigured = /not configured|missing.*key|api key|not_configured/i.test(errMsg);
       console.error("[Creative API] Processing error:", procErr);
-      return NextResponse.json({ error: procErr.message || "Creative operation failed" }, { status: 500 });
+      return NextResponse.json(
+        {
+          success: false,
+          code: isNotConfigured ? "NOT_CONFIGURED" : "GENERATION_FAILED",
+          error: errMsg,
+        },
+        { status: isNotConfigured ? 503 : 500 }
+      );
     }
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });

@@ -12,6 +12,7 @@
  * - Safe credential handling: HF_TOKEN is never sent to the client browser
  */
 
+import { randomInt, randomUUID } from "crypto";
 import { ImageAspectRatio, CreativeErrorCategory } from "./creative-types";
 import { ImageGenerationParams, ImageGenerationResult, ImageProviderAdapter } from "./image-provider-adapter";
 import { ZeroGpuGradioClient } from "./hf-gradio-client";
@@ -95,9 +96,46 @@ export class HuggingFaceImageAdapter {
     const clampedWidth = Math.min(1024, Math.max(256, Math.round(width / 16) * 16));
     const clampedHeight = Math.min(1024, Math.max(256, Math.round(height / 16) * 16));
     const cleanPrompt = (params.enhancedPrompt || params.prompt).trim();
-    const seed = params.seed ?? Math.floor(Math.random() * 2147483647);
+    const seed = params.seed ?? randomInt(1, 2147483647);
+    const jobId = randomUUID();
+    const requestedExplicitSdxl = Boolean(
+      params.requestedModel && /sdxl/i.test(params.requestedModel)
+    );
+    const allowFallback = params.allowFallback !== false;
 
     const startTime = Date.now();
+
+    if (requestedExplicitSdxl) {
+      const sdxlOutput = await ZeroGpuGradioClient.runJob({
+        spaceId: this.FALLBACK_SPACE,
+        fnIndex: 0,
+        data: [cleanPrompt, "4-Steps"],
+        timeoutMs: config.timeoutMs,
+        token: config.token,
+      });
+
+      const fileData = Array.isArray(sdxlOutput) ? sdxlOutput[0] : sdxlOutput;
+      if (!fileData) {
+        throw new Error("SDXL-Lightning returned empty output data.");
+      }
+
+      const host = ZeroGpuGradioClient.getSpaceHost(this.FALLBACK_SPACE);
+      const downloaded = await ZeroGpuGradioClient.downloadGradioMedia(host, fileData, config.token);
+      this.validateBinaryImage(downloaded.buffer, downloaded.mimeType || "image/jpeg");
+
+      return {
+        mediaUrl: downloaded.dataUri,
+        revisedPrompt: cleanPrompt,
+        provider: "Hugging Face ZeroGPU",
+        model: "SDXL-Lightning",
+        width: clampedWidth,
+        height: clampedHeight,
+        format: downloaded.mimeType || "image/jpeg",
+        jobId,
+        seed,
+        isFallback: false,
+      };
+    }
 
     // 1. Try Primary Space: FLUX.1-schnell (fn_index: 2 -> /infer)
     try {
@@ -107,7 +145,7 @@ export class HuggingFaceImageAdapter {
         data: [
           cleanPrompt,
           seed,
-          true, // randomize_seed
+          params.seed === undefined, // use fresh random seed when not fixed
           clampedWidth,
           clampedHeight,
           4, // num_inference_steps
@@ -118,6 +156,8 @@ export class HuggingFaceImageAdapter {
 
       // Output from FLUX.1-schnell fn_index 2 is: [ { path, url, ... }, seed ]
       const fileData = Array.isArray(outputData) ? outputData[0] : outputData;
+      const reportedSeed =
+        Array.isArray(outputData) && typeof outputData[1] === "number" ? outputData[1] : seed;
       if (!fileData) {
         throw new Error("FLUX.1-schnell returned empty output data.");
       }
@@ -140,12 +180,15 @@ export class HuggingFaceImageAdapter {
         width: clampedWidth,
         height: clampedHeight,
         format: downloaded.mimeType || "image/webp",
+        jobId,
+        seed: reportedSeed,
       };
     } catch (primaryErr: any) {
       console.warn("[HuggingFaceImageAdapter] Primary FLUX.1-schnell Space error, attempting fallback:", primaryErr?.message);
 
-      // If missing API key, invalid token, rate limit, or model loading, fail immediately
+      // Never substitute SDXL if caller explicitly requested FLUX without fallback, or auth/rate/loading error occurred
       if (
+        !allowFallback ||
         primaryErr?.category === "missing_api_key" ||
         primaryErr?.category === "invalid_credentials" ||
         primaryErr?.category === "rate_limited" ||

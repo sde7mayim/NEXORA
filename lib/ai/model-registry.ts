@@ -4,6 +4,8 @@ import {
   NexoraModelVersion,
   NexoraModelRoute,
 } from "./types";
+import { AdminConfigStore, ModelAdminOverride } from "@/lib/admin/config-store";
+import { PlanTier } from "@/lib/entitlements/types";
 
 // ============================================================================
 // VERIFIED EXTERNAL MODELS (Official IDs & verified capabilities)
@@ -177,6 +179,7 @@ export const EXTERNAL_MODELS: ExternalModel[] = [
       supportsWebSearch: false,
       supportsJsonOutput: false,
       supportsImageGeneration: true,
+      supportsImageEditing: true,
     },
     contextWindow: 4096,
     maxOutputTokens: 2048,
@@ -198,6 +201,7 @@ export const EXTERNAL_MODELS: ExternalModel[] = [
       supportsWebSearch: false,
       supportsJsonOutput: false,
       supportsImageGeneration: true,
+      supportsImageEditing: true,
     },
     contextWindow: 4096,
     maxOutputTokens: 2048,
@@ -280,6 +284,59 @@ export const EXTERNAL_MODELS: ExternalModel[] = [
     status: "active",
     verifiedAt: "2026-11-04T00:00:00Z",
     endpointUrl: "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
+    planEligibility: ["free", "pro", "family", "enterprise"],
+  },
+  {
+    id: "huggingface:musicgen",
+    providerKey: "huggingface",
+    providerModelId: "sanchit-gandhi/musicgen-streaming",
+    displayName: "Meta MusicGen (Hugging Face ZeroGPU)",
+    description: "Open-weight Meta MusicGen generative audio synthesis running on free Hugging Face ZeroGPU Spaces.",
+    identifierKind: "mutable_alias",
+    capabilities: {
+      supportsStreaming: false,
+      supportsTools: false,
+      supportsVision: false,
+      supportsDocumentInput: false,
+      supportsWebSearch: false,
+      supportsJsonOutput: false,
+      supportsMusicGeneration: true,
+      supportedInputTypes: ["text/plain"],
+      supportedOutputTypes: ["audio/aac", "audio/wav"],
+      maxDurationSeconds: 30,
+    },
+    contextWindow: 1024,
+    maxOutputTokens: 1024,
+    status: "active",
+    verifiedAt: "2026-12-25T00:00:00Z",
+    endpointUrl: "https://sanchit-gandhi-musicgen-streaming.hf.space",
+    planEligibility: ["free", "pro", "family", "enterprise"],
+  },
+  {
+    id: "huggingface:modelscope-t2v",
+    providerKey: "huggingface",
+    providerModelId: "mediasynthesismuseum/modelscope-text-to-video",
+    displayName: "ModelScope Text-to-Video (Hugging Face ZeroGPU)",
+    description: "Open-weight text-to-video diffusion pipeline running on free Hugging Face ZeroGPU Spaces.",
+    identifierKind: "mutable_alias",
+    capabilities: {
+      supportsStreaming: false,
+      supportsTools: false,
+      supportsVision: false,
+      supportsDocumentInput: false,
+      supportsWebSearch: false,
+      supportsJsonOutput: false,
+      supportsVideoGeneration: true,
+      supportedInputTypes: ["text/plain"],
+      supportedOutputTypes: ["video/mp4"],
+      maxResolution: "512x512",
+      maxDurationSeconds: 8,
+    },
+    contextWindow: 1024,
+    maxOutputTokens: 1024,
+    status: "active",
+    verifiedAt: "2026-12-25T00:00:00Z",
+    endpointUrl: "https://mediasynthesismuseum-modelscope-text-to-video.hf.space",
     planEligibility: ["free", "pro", "family", "enterprise"],
   },
   {
@@ -439,6 +496,15 @@ export const NEXORA_MODEL_FAMILIES: NexoraModelFamily[] = [
     primaryModality: "video",
     versionLabel: "1.0",
   },
+  {
+    id: "family-lyrics",
+    slug: "nexora-lyrics",
+    displayName: "Nexora Lyrics",
+    description: "Structured multilingual songwriting and lyrics engine powered by verified text models.",
+    status: "active",
+    primaryModality: "text",
+    versionLabel: "1.0",
+  },
 ];
 
 // ============================================================================
@@ -594,6 +660,24 @@ export const NEXORA_MODEL_VERSIONS: NexoraModelVersion[] = [
     },
     publishedAt: "2026-10-30T00:00:00Z",
   },
+  {
+    id: "nexora-lyrics@1.0.0",
+    familySlug: "nexora-lyrics",
+    versionMajor: 1,
+    versionMinor: 0,
+    versionPatch: 0,
+    versionLabel: "1.0",
+    status: "published",
+    capabilities: {
+      supportsStreaming: true,
+      supportsTools: false,
+      supportsVision: false,
+      supportsDocumentInput: false,
+      supportsWebSearch: false,
+      supportsJsonOutput: true,
+    },
+    publishedAt: "2026-12-25T00:00:00Z",
+  },
 ];
 
 // ============================================================================
@@ -744,38 +828,224 @@ export const MODEL_ROUTES: NexoraModelRoute[] = [
     enabled: true,
   },
 
-  // Nexora Music 1.0: Primary Nexora Studio Synthesizer, Fallback Suno v3.5
+  // Nexora Music 1.0: Primary Free Hugging Face ZeroGPU MusicGen, Fallback Nexora Synthesizer, Fallback Suno v3.5
+  {
+    modelVersionId: "nexora-music@1.0.0",
+    externalModelId: "huggingface:musicgen",
+    priority: 1,
+    routeRole: "primary",
+    enabled: true,
+  },
   {
     modelVersionId: "nexora-music@1.0.0",
     externalModelId: "nexora:synthesizer",
-    priority: 1,
-    routeRole: "primary",
+    priority: 2,
+    routeRole: "fallback",
     enabled: true,
   },
   {
     modelVersionId: "nexora-music@1.0.0",
     externalModelId: "suno:v3-5",
-    priority: 2,
+    priority: 3,
     routeRole: "fallback",
     enabled: true,
   },
 
-  // Nexora Video 1.0: Primary MiniMax Video-01
+  // Nexora Lyrics 1.0: Primary Gemini 1.5 Flash (Free tier compatible), Fallback OpenAI GPT-4o-mini, Fallback Anthropic Haiku
   {
-    modelVersionId: "nexora-video@1.0.0",
-    externalModelId: "replicate:minimax-video",
+    modelVersionId: "nexora-lyrics@1.0.0",
+    externalModelId: "gemini:gemini-1.5-flash",
     priority: 1,
     routeRole: "primary",
     enabled: true,
   },
+  {
+    modelVersionId: "nexora-lyrics@1.0.0",
+    externalModelId: "openai:gpt-4o-mini",
+    priority: 2,
+    routeRole: "fallback",
+    enabled: true,
+  },
+  {
+    modelVersionId: "nexora-lyrics@1.0.0",
+    externalModelId: "anthropic:claude-3-5-haiku",
+    priority: 3,
+    routeRole: "fallback",
+    enabled: true,
+  },
+
+  // Nexora Video 1.0: Primary Free HF ZeroGPU ModelScope T2V, Fallback Replicate MiniMax Video-01
+  {
+    modelVersionId: "nexora-video@1.0.0",
+    externalModelId: "huggingface:modelscope-t2v",
+    priority: 1,
+    routeRole: "primary",
+    enabled: true,
+  },
+  {
+    modelVersionId: "nexora-video@1.0.0",
+    externalModelId: "replicate:minimax-video",
+    priority: 2,
+    routeRole: "fallback",
+    enabled: true,
+  },
 ];
+
+function getDefaultPlanEligibility(m: ExternalModel): PlanTier[] {
+  if (m.planEligibility && m.planEligibility.length > 0) {
+    return m.planEligibility;
+  }
+  if (
+    m.id === "openai:gpt-4o-mini" ||
+    m.id === "gemini:gemini-1.5-flash" ||
+    m.id === "nexora:synthesizer" ||
+    m.id === "nexora:self-hosted-image" ||
+    m.id === "gemini:imagen-3" ||
+    m.id === "openai:dall-e-3"
+  ) {
+    return m.id === "openai:dall-e-3" ? ["pro", "family", "enterprise"] : ["free", "pro", "family", "enterprise"];
+  }
+  return ["pro", "family", "enterprise"];
+}
+
+function normalizeExternalModel(base: ExternalModel): ExternalModel {
+  const override = AdminConfigStore.getModelOverride(base.id);
+  const isMedia = Boolean(
+    base.capabilities.supportsImageGeneration ||
+      base.capabilities.supportsMusicGeneration ||
+      base.capabilities.supportsVideoGeneration
+  );
+  const defaultReliability = {
+    timeoutMs: base.capabilities.supportsVideoGeneration ? 90000 : isMedia ? 45000 : 30000,
+    maxRetries: isMedia ? 0 : 1,
+    backoffMs: 500,
+  };
+  const defaultUsageLimits = {
+    requestsPerMinute: isMedia ? 15 : 60,
+    monthlyQuota: undefined as number | undefined,
+  };
+
+  return {
+    ...base,
+    displayName: override?.displayName || base.displayName,
+    providerModelId: override?.providerModelId || base.providerModelId,
+    version: override?.version || base.version || "1.0",
+    status: override?.status || base.status,
+    contextWindow: override?.contextWindow ?? base.contextWindow,
+    maxOutputTokens: override?.maxOutputTokens ?? base.maxOutputTokens,
+    planEligibility: override?.planEligibility || getDefaultPlanEligibility(base),
+    capabilities: {
+      ...base.capabilities,
+      ...(override?.capabilities || {}),
+    },
+    usageLimits: {
+      ...defaultUsageLimits,
+      ...(base.usageLimits || {}),
+      ...(override?.usageLimits || {}),
+    },
+    reliability: {
+      ...defaultReliability,
+      ...(base.reliability || {}),
+      ...(override?.reliability || {}),
+    },
+  };
+}
 
 // ============================================================================
 // MODEL REGISTRY SERVICE
 // ============================================================================
 export class ModelRegistry {
+  static getEffectiveModel(
+    id: string,
+    options?: { includeDisabled?: boolean }
+  ): ExternalModel | undefined {
+    const base = EXTERNAL_MODELS.find((m) => m.id === id);
+    if (!base) return undefined;
+    const merged = normalizeExternalModel(base);
+    if (!options?.includeDisabled && merged.status !== "active") {
+      return undefined;
+    }
+    return merged;
+  }
+
   static getExternalModel(id: string): ExternalModel | undefined {
-    return EXTERNAL_MODELS.find((m) => m.id === id && m.status === "active");
+    return this.getEffectiveModel(id, { includeDisabled: false });
+  }
+
+  static updateModelConfig(
+    modelId: string,
+    patch: Partial<Omit<ModelAdminOverride, "updatedAt" | "updatedBy">>,
+    actor?: string
+  ): ExternalModel {
+    const base = EXTERNAL_MODELS.find((m) => m.id === modelId);
+    if (!base) {
+      throw new Error(`Unknown model ID '${modelId}'.`);
+    }
+
+    const sanitized: Partial<ModelAdminOverride> = {};
+    if (
+      patch.status === "active" ||
+      patch.status === "disabled" ||
+      patch.status === "deprecated" ||
+      patch.status === "unavailable"
+    ) {
+      sanitized.status = patch.status;
+    }
+    if (typeof patch.displayName === "string" && patch.displayName.trim()) {
+      sanitized.displayName = patch.displayName.trim();
+    }
+    if (typeof patch.providerModelId === "string" && patch.providerModelId.trim()) {
+      sanitized.providerModelId = patch.providerModelId.trim();
+    }
+    if (typeof patch.version === "string" && patch.version.trim()) {
+      sanitized.version = patch.version.trim();
+    }
+    if (patch.contextWindow !== undefined) {
+      const cw = Number(patch.contextWindow);
+      if (!Number.isFinite(cw) || cw < 256) {
+        throw new Error("contextWindow must be >= 256 tokens.");
+      }
+      sanitized.contextWindow = Math.floor(cw);
+    }
+    if (patch.maxOutputTokens !== undefined) {
+      const mo = Number(patch.maxOutputTokens);
+      if (!Number.isFinite(mo) || mo < 64) {
+        throw new Error("maxOutputTokens must be >= 64 tokens.");
+      }
+      sanitized.maxOutputTokens = Math.floor(mo);
+    }
+    if (Array.isArray(patch.planEligibility)) {
+      const validPlans = new Set<PlanTier>(["free", "pro", "family", "enterprise"]);
+      sanitized.planEligibility = patch.planEligibility.filter((p): p is PlanTier =>
+        validPlans.has(p)
+      );
+    }
+    if (patch.capabilities) {
+      sanitized.capabilities = { ...patch.capabilities };
+    }
+    if (patch.usageLimits) {
+      sanitized.usageLimits = { ...patch.usageLimits };
+    }
+    if (patch.reliability) {
+      const timeoutMs = Math.max(1000, Math.min(180000, Math.floor(Number(patch.reliability.timeoutMs) || 30000)));
+      const maxRetries = Math.max(0, Math.min(5, Math.floor(Number(patch.reliability.maxRetries) || 0)));
+      sanitized.reliability = {
+        timeoutMs,
+        maxRetries,
+        backoffMs: patch.reliability.backoffMs !== undefined ? Math.max(100, Math.floor(patch.reliability.backoffMs)) : undefined,
+      };
+    }
+
+    AdminConfigStore.setModelOverride(modelId, sanitized, actor);
+    const updated = this.getEffectiveModel(modelId, { includeDisabled: true });
+    if (!updated) {
+      throw new Error(`Failed to load updated model '${modelId}'.`);
+    }
+    return updated;
+  }
+
+  static setModelEnabled(modelId: string, enabled: boolean, actor?: string): ExternalModel {
+    return this.updateModelConfig(modelId, { status: enabled ? "active" : "disabled" }, actor);
   }
 
   static getModelVersion(id: string): NexoraModelVersion | undefined {
@@ -783,33 +1053,163 @@ export class ModelRegistry {
   }
 
   static getRoutesForVersion(modelVersionId: string): NexoraModelRoute[] {
-    return MODEL_ROUTES.filter((r) => r.modelVersionId === modelVersionId && r.enabled).sort(
-      (a, b) => a.priority - b.priority
-    );
+    return MODEL_ROUTES.filter((r) => {
+      if (r.modelVersionId !== modelVersionId || !r.enabled) return false;
+      const effective = this.getEffectiveModel(r.externalModelId);
+      return Boolean(effective && effective.status === "active");
+    }).sort((a, b) => a.priority - b.priority);
   }
 
   static getEligibleModelsForPlan(planId: "free" | "pro" | "family" | "enterprise") {
+    const activeExternal = EXTERNAL_MODELS.map(normalizeExternalModel).filter(
+      (m) => m.status === "active" && Boolean(m.planEligibility?.includes(planId))
+    );
+
     if (planId === "free") {
-      // Free users get Chat, Swift, Core, Image, and Music profiles, plus base mini model and synthesizer
+      // Free/Basic users retain Chat, Swift, Core, Lyrics, Image, and Music profiles
       return {
         nexoraModels: NEXORA_MODEL_FAMILIES.filter(
           (f) =>
             f.slug === "nexora-chat" ||
             f.slug === "nexora-swift" ||
             f.slug === "nexora-core" ||
+            f.slug === "nexora-lyrics" ||
             f.slug === "nexora-image" ||
             f.slug === "nexora-music"
         ),
-        externalModels: EXTERNAL_MODELS.filter(
-          (m) => m.id === "openai:gpt-4o-mini" || m.id === "nexora:synthesizer"
-        ),
+        externalModels: activeExternal,
       };
     }
 
-    // Pro, Family, and Enterprise have full access
+    // Pro, Family, and Enterprise see all active models permitted for their tier
     return {
       nexoraModels: NEXORA_MODEL_FAMILIES,
-      externalModels: EXTERNAL_MODELS,
+      externalModels: activeExternal,
+    };
+  }
+
+  /**
+   * Resolves a creative API model parameter against the registry without silent model substitution.
+   */
+  static resolveCreativeSelection(
+    modality: "image" | "music" | "lyrics" | "video",
+    requestedModel: string | undefined,
+    userPlan: "free" | "pro" | "family" | "enterprise"
+  ): {
+    canonicalModelId: string;
+    externalModel?: ExternalModel;
+    providerOverride?: string;
+    allowModelFallback: boolean;
+  } {
+    const clean = requestedModel?.trim();
+
+    const defaultFamily =
+      modality === "image"
+        ? "nexora-image"
+        : modality === "music"
+        ? "nexora-music"
+        : modality === "video"
+        ? "nexora-video"
+        : "nexora-lyrics";
+
+    if (!clean || clean === defaultFamily || clean === `${defaultFamily}@1.0.0`) {
+      return {
+        canonicalModelId: defaultFamily,
+        allowModelFallback: true,
+      };
+    }
+
+    // Support documented creative /api/v1/models aliases cleanly
+    const aliasMap: Record<string, string> = {
+      "nexora-image-flux": "huggingface:flux-schnell",
+      "flux-schnell": "huggingface:flux-schnell",
+      "nexora-music-v1": "nexora-music",
+      "nexora-lyrics-v1": "nexora-lyrics",
+      "nexora-video-v1": "nexora-video",
+    };
+    const lookupId = aliasMap[clean] || clean;
+
+    if (lookupId === defaultFamily || lookupId === `${defaultFamily}@1.0.0`) {
+      return {
+        canonicalModelId: clean,
+        allowModelFallback: true,
+      };
+    }
+
+    // Check branded text family for lyrics (e.g., nexora-core, nexora-swift, nexora-reason)
+    const familyVersionId = lookupId.includes("@") ? lookupId : `${lookupId}@1.0.0`;
+    const branded = this.getModelVersion(familyVersionId);
+    if (branded) {
+      if (modality !== "lyrics") {
+        throw Object.assign(
+          new Error(`Model '${clean}' does not support ${modality} generation.`),
+          { code: "CAPABILITY_MISMATCH", status: 400 }
+        );
+      }
+      if (
+        userPlan === "free" &&
+        branded.familySlug !== "nexora-swift" &&
+        branded.familySlug !== "nexora-core" &&
+        branded.familySlug !== "nexora-chat" &&
+        branded.familySlug !== "nexora-lyrics"
+      ) {
+        throw Object.assign(
+          new Error(`Model '${clean}' requires a Pro or Enterprise subscription.`),
+          { code: "PLAN_RESTRICTED", status: 403 }
+        );
+      }
+      return {
+        canonicalModelId: branded.familySlug,
+        allowModelFallback: true,
+      };
+    }
+
+    const maybeDisabled = this.getEffectiveModel(lookupId, { includeDisabled: true });
+    if (maybeDisabled && maybeDisabled.status !== "active") {
+      throw Object.assign(
+        new Error(`Model '${maybeDisabled.displayName}' is currently disabled by administrator policy.`),
+        { code: "MODEL_DISABLED", status: 403 }
+      );
+    }
+
+    const external = maybeDisabled;
+    if (!external) {
+      throw Object.assign(
+        new Error(`Unsupported or unrecognized ${modality} model '${clean}'.`),
+        { code: "UNSUPPORTED_MODEL", status: 400 }
+      );
+    }
+
+    if (
+      (modality === "image" && !external.capabilities.supportsImageGeneration) ||
+      (modality === "music" && !external.capabilities.supportsMusicGeneration) ||
+      (modality === "video" && !external.capabilities.supportsVideoGeneration) ||
+      (modality === "lyrics" && !external.capabilities.supportsStreaming)
+    ) {
+      throw Object.assign(
+        new Error(`Model '${clean}' does not support ${modality} generation.`),
+        { code: "CAPABILITY_MISMATCH", status: 400 }
+      );
+    }
+
+    const isAllowedForPlan = Boolean(external.planEligibility?.includes(userPlan));
+    if (!isAllowedForPlan) {
+      throw Object.assign(
+        new Error(`Model '${external.displayName}' requires a Pro or Enterprise subscription.`),
+        { code: "PLAN_RESTRICTED", status: 403 }
+      );
+    }
+
+    const providerOverride =
+      external.providerKey === "nexora" && modality === "music"
+        ? "synthesizer"
+        : external.providerKey;
+
+    return {
+      canonicalModelId: external.id,
+      externalModel: external,
+      providerOverride,
+      allowModelFallback: false,
     };
   }
 }

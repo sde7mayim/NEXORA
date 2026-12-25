@@ -4,9 +4,13 @@ import { authenticateApiRequest, recordRequestUsage } from "@/lib/api-keys/auth-
 import { ImageCreativeService } from "@/lib/ai/creative/image-service";
 import { ImageAspectRatio, ImageStylePreset } from "@/lib/ai/creative/creative-types";
 import { ImageProviderType } from "@/lib/ai/creative/image-provider-adapter";
+import { ModelRegistry } from "@/lib/ai/model-registry";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { EntitlementEngine } from "@/lib/entitlements/engine";
 
 const ImageGenerationSchema = z.object({
   prompt: z.string().min(1, "prompt is required"),
+  model: z.string().optional(),
   aspect_ratio: z.enum(["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"]).optional().default("1:1"),
   style: z
     .enum([
@@ -37,6 +41,7 @@ export async function POST(req: NextRequest) {
 
   const { context } = auth;
   const endpoint = "/api/v1/images/generations";
+  let reservationId: string | null = null;
 
   try {
     let rawBody: any;
@@ -66,13 +71,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { prompt, aspect_ratio, style, quality, provider, seed } = parseResult.data;
+    const { prompt, model, aspect_ratio, style, quality, provider, seed } = parseResult.data;
 
     // 3. Test mode isolation: explicit honest sandbox response without fabricated image files or fake URLs
     if (context.environment === "test") {
       recordRequestUsage(context, endpoint, 200, 0, {
         provider: "nexora-sandbox",
-        model: "flux-schnell-sandbox",
+        model: model || "flux-schnell-sandbox",
       });
 
       return NextResponse.json(
@@ -88,6 +93,7 @@ export async function POST(req: NextRequest) {
             endpoint,
             parameters: {
               prompt,
+              model: model || "nexora-image",
               aspect_ratio,
               style,
               quality,
@@ -116,14 +122,70 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Live execution via ImageCreativeService
+    // 4. Resolve canonical plan & validate registry model selection (no silent model substitution)
+    const ownerAuth = await resolveServerAuth(req, { requireAuth: false });
+    const resolvedPlan =
+      ownerAuth.isAuthenticated && ownerAuth.userId === context.userId
+        ? ownerAuth.planTier
+        : "free";
+
+    let selection: ReturnType<typeof ModelRegistry.resolveCreativeSelection>;
+    try {
+      selection = ModelRegistry.resolveCreativeSelection("image", model, resolvedPlan);
+    } catch (modelErr: any) {
+      const status = modelErr?.status || 400;
+      const code = modelErr?.code || "UNSUPPORTED_MODEL";
+      recordRequestUsage(context, endpoint, status, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: modelErr?.message || "Invalid or restricted image model selection.",
+            type: status === 403 ? "permission_error" : "invalid_request_error",
+            code,
+          },
+        },
+        { status, headers: auth.headers }
+      );
+    }
+
+    const effectiveProvider = (
+      provider !== "auto"
+        ? provider
+        : selection.providerOverride || "auto"
+    ) as ImageProviderType;
+    const allowFallback = selection.allowModelFallback && provider === "auto";
+
+    // 5. Enforce monthly image generation quota atomically
+    try {
+      reservationId = await EntitlementEngine.reserveQuota(context.userId, "creative", {
+        planTier: resolvedPlan,
+        creativeType: "image",
+      });
+    } catch (quotaErr: any) {
+      recordRequestUsage(context, endpoint, 429, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: quotaErr?.message || "Monthly image generation quota exceeded.",
+            type: "rate_limit_error",
+            code: "quota_exceeded",
+          },
+        },
+        { status: 429, headers: auth.headers }
+      );
+    }
+
+    // 6. Live execution via ImageCreativeService
     const artifact = await ImageCreativeService.generateImage({
       prompt,
       aspectRatio: aspect_ratio as ImageAspectRatio,
       style: style as ImageStylePreset,
       quality,
-      provider: provider as ImageProviderType,
+      provider: effectiveProvider,
+      requestedModel: selection.externalModel?.providerModelId || selection.canonicalModelId,
+      allowFallback,
       seed,
+      userId: context.userId,
     });
 
     const durationMs = Date.now() - context.startTime;
@@ -131,13 +193,17 @@ export async function POST(req: NextRequest) {
       artifact.status === "unsupported" ||
       (artifact.errorMessage && /not configured|missing.*key|hf_token/i.test(artifact.errorMessage));
 
-    // If engine is unconfigured, return honest NOT_CONFIGURED error without generating fake images
+    // If engine is unconfigured, release quota and return honest NOT_CONFIGURED error
     if (isUnconfigured || !artifact.mediaUrl) {
+      if (reservationId) {
+        await EntitlementEngine.releaseReservation(reservationId);
+        reservationId = null;
+      }
       const code = isUnconfigured ? "NOT_CONFIGURED" : "PROVIDER_ERROR";
       const status = isUnconfigured ? 503 : 502;
       recordRequestUsage(context, endpoint, status, 0, {
-        provider: artifact.imageMetadata?.provider || provider,
-        model: "flux-schnell",
+        provider: artifact.imageMetadata?.provider || effectiveProvider,
+        model: selection.canonicalModelId,
       });
 
       return NextResponse.json(
@@ -146,7 +212,7 @@ export async function POST(req: NextRequest) {
             message: artifact.errorMessage || "Image generation engine is currently unavailable.",
             type: "provider_error",
             code,
-            provider: artifact.imageMetadata?.provider || provider,
+            provider: artifact.imageMetadata?.provider || effectiveProvider,
             status_reason: artifact.errorCategory || "missing_api_key",
           },
         },
@@ -154,10 +220,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 5. Successful real image generation
+    await EntitlementEngine.reconcileReservation(reservationId);
+    reservationId = null;
+
+    const detectedMime = artifact.mediaUrl.startsWith("data:image/webp")
+      ? "image/webp"
+      : artifact.mediaUrl.startsWith("data:image/png")
+      ? "image/png"
+      : artifact.mediaUrl.startsWith("data:image/jpeg")
+      ? "image/jpeg"
+      : artifact.imageMetadata?.format || "image/png";
+
+    const actualModel = artifact.imageMetadata?.model || selection.canonicalModelId;
+
+    // 7. Successful real image generation
     recordRequestUsage(context, endpoint, 200, 1, {
-      provider: artifact.imageMetadata?.provider || provider,
-      model: "flux-schnell",
+      provider: artifact.imageMetadata?.provider || effectiveProvider,
+      model: actualModel,
     });
 
     return NextResponse.json(
@@ -165,12 +244,14 @@ export async function POST(req: NextRequest) {
         id: artifact.id,
         object: "image.generation",
         created: Math.floor(Date.now() / 1000),
+        model: actualModel,
         prompt,
         data: [
           {
             url: artifact.mediaUrl,
+            persistent_url: artifact.persistentUrl,
             revised_prompt: artifact.imageMetadata?.revisedPrompt || prompt,
-            mime_type: artifact.mediaUrl.startsWith("data:image/png") ? "image/png" : "image/jpeg",
+            mime_type: detectedMime,
           },
         ],
         aspect_ratio,
@@ -193,6 +274,9 @@ export async function POST(req: NextRequest) {
       }
     );
   } catch (err) {
+    if (reservationId) {
+      await EntitlementEngine.releaseReservation(reservationId).catch(() => {});
+    }
     const errorMsg = (err as Error).message || "Internal server error during image generation.";
     recordRequestUsage(context, endpoint, 500, 0);
     return NextResponse.json(

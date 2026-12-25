@@ -389,6 +389,8 @@ export class ZeroGpuGradioClient {
 
     const defaultTrustedSpaces = [
       "black-forest-labs-flux-1-schnell.hf.space",
+      "bytedance-sdxl-lightning.hf.space",
+      "sanchit-gandhi-musicgen-streaming.hf.space",
       "damo-vilab-modelscope-text-to-video-synthesis.hf.space",
       "facebook-musicgen-song.hf.space",
       "grandline-musicgen-song.hf.space",
@@ -464,6 +466,7 @@ export class ZeroGpuGradioClient {
         body: currentMethod !== "GET" && currentMethod !== "HEAD" ? currentBody : undefined,
         headers: requestHeaders,
         redirect: "manual",
+        cache: "no-store",
         signal: fetchOptions?.signal || AbortSignal.timeout(30000),
       });
 

@@ -256,7 +256,7 @@ export default function ChatWorkspacePage() {
     let isSubscribed = true;
     async function loadModelStatuses() {
       try {
-        const res = await fetch(`/api/models?plan=${currentUserPlan}`);
+        const res = await fetch("/api/models");
         if (res.ok && isSubscribed) {
           const data = await res.json();
           if (data.providerStatuses) {
@@ -656,6 +656,13 @@ export default function ChatWorkspacePage() {
             role: m.role,
             content: m.content,
             attachments: m.attachments,
+            creativeArtifacts: m.creativeArtifacts?.map((a) => ({
+              id: a.id,
+              type: a.type,
+              mediaUrl: a.mediaUrl || a.persistentUrl,
+              persistentUrl: a.persistentUrl,
+              imageMetadata: a.imageMetadata,
+            })),
           })),
           files: filesForPayload.length > 0 ? filesForPayload : undefined,
           includeWebSearch,
@@ -885,6 +892,13 @@ export default function ChatWorkspacePage() {
             role: m.role,
             content: m.content,
             attachments: m.attachments,
+            creativeArtifacts: m.creativeArtifacts?.map((a) => ({
+              id: a.id,
+              type: a.type,
+              mediaUrl: a.mediaUrl || a.persistentUrl,
+              persistentUrl: a.persistentUrl,
+              imageMetadata: a.imageMetadata,
+            })),
           })),
           includeWebSearch,
           planTier: currentUserPlan || "pro",
@@ -1080,10 +1094,14 @@ export default function ChatWorkspacePage() {
         type: "edited-image",
         prompt: `Edit image: ${payload.prompt || ""}`,
         options: {
-          originalImageUrl: payload.originalImageUrl,
+          originalImageUrl: payload.latestImageUrl || payload.originalImageUrl,
+          originalRootImageUrl: payload.originalImageUrl,
+          parentArtifactId: payload.parentArtifactId,
+          version: payload.version,
+          previousHistory: payload.previousHistory,
         },
       });
-      setInput(`Change the background of this image to a modern studio background`);
+      setInput(`Describe your edit for this image (e.g. change background to a clean studio): `);
     }
   };
 

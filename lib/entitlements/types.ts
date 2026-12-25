@@ -12,10 +12,18 @@ export interface PlanConfig {
   monthlyImageEdits: number;
   monthlyLyricsGenerations: number;
   monthlyMusicGenerations: number;
+  monthlyVideoGenerations: number;
   monthlyAudioMinutes: number;
+  maxContextTokens: number;
   maxFileSizeMB: number;
   maxStorageMB: number;
   retentionDays: number;
+  agentEnabled: boolean;
+  maxWorkflowSteps: number;
+  chatHistoryEnabled: boolean;
+  fileUploadsEnabled: boolean;
+  webResearchEnabled: boolean;
+  allowedModels?: string[];
   supportsTeams: boolean;
   prioritySupport: boolean;
   maxMembers?: number;
@@ -35,10 +43,17 @@ export const PLAN_CONFIGS: Record<PlanTier, PlanConfig> = {
     monthlyImageEdits: 5,
     monthlyLyricsGenerations: 20,
     monthlyMusicGenerations: 5,
+    monthlyVideoGenerations: 2,
     monthlyAudioMinutes: 10,
+    maxContextTokens: 32000,
     maxFileSizeMB: 5,
     maxStorageMB: 50,
     retentionDays: 30,
+    agentEnabled: true,
+    maxWorkflowSteps: 6,
+    chatHistoryEnabled: true,
+    fileUploadsEnabled: true,
+    webResearchEnabled: true,
     supportsTeams: false,
     prioritySupport: false,
     maxMembers: 1,
@@ -56,10 +71,17 @@ export const PLAN_CONFIGS: Record<PlanTier, PlanConfig> = {
     monthlyImageEdits: 100,
     monthlyLyricsGenerations: 500,
     monthlyMusicGenerations: 60,
+    monthlyVideoGenerations: 15,
     monthlyAudioMinutes: 120,
+    maxContextTokens: 128000,
     maxFileSizeMB: 25,
     maxStorageMB: 1024, // 1 GB
     retentionDays: 365,
+    agentEnabled: true,
+    maxWorkflowSteps: 20,
+    chatHistoryEnabled: true,
+    fileUploadsEnabled: true,
+    webResearchEnabled: true,
     supportsTeams: false,
     prioritySupport: true,
     maxMembers: 1,
@@ -77,10 +99,17 @@ export const PLAN_CONFIGS: Record<PlanTier, PlanConfig> = {
     monthlyImageEdits: 200,
     monthlyLyricsGenerations: 1000,
     monthlyMusicGenerations: 120,
+    monthlyVideoGenerations: 30,
     monthlyAudioMinutes: 240,
+    maxContextTokens: 200000,
     maxFileSizeMB: 50,
     maxStorageMB: 4096, // 4 GB shared storage
     retentionDays: 365,
+    agentEnabled: true,
+    maxWorkflowSteps: 25,
+    chatHistoryEnabled: true,
+    fileUploadsEnabled: true,
+    webResearchEnabled: true,
     supportsTeams: true,
     maxMembers: 5,
     prioritySupport: true,
@@ -98,10 +127,17 @@ export const PLAN_CONFIGS: Record<PlanTier, PlanConfig> = {
     monthlyImageEdits: 1000,
     monthlyLyricsGenerations: 5000,
     monthlyMusicGenerations: 600,
+    monthlyVideoGenerations: 50,
     monthlyAudioMinutes: 1000,
+    maxContextTokens: 1048576,
     maxFileSizeMB: 100,
     maxStorageMB: 10240, // 10 GB
     retentionDays: 730,
+    agentEnabled: true,
+    maxWorkflowSteps: 50,
+    chatHistoryEnabled: true,
+    fileUploadsEnabled: true,
+    webResearchEnabled: true,
     supportsTeams: true,
     prioritySupport: true,
     maxMembers: 50,

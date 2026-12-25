@@ -151,7 +151,62 @@ describe("NEXORA 0.4.12 — Production Security Readiness Regression Suite", () 
     });
 
     it("redacts SSO clientSecret in GET/POST responses for legitimate org admins", async () => {
-      const orgId = `ws_sso_redact_${Date.now()}`;
+      process.env.SSO_ENCRYPTION_KEY =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      process.env.SSO_ENCRYPTION_KEY_VERSION = "v1";
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "https://mock-staging.supabase.co";
+      process.env.SUPABASE_SECRET_KEY = "sb_secret_mock_unit_key_0123456789abcdef";
+
+      const orgId = crypto.randomUUID();
+      const ssoConfigs = new Map<string, any>();
+      const ssoCreds = new Map<string, any>();
+
+      vi.spyOn(supabaseAdminMod, "createAdminClient").mockReturnValue({
+        rpc: async (fnName: string, args: any) => {
+          if (fnName === "upsert_sso_configuration_atomic") {
+            const hasNewSecret = Boolean(args.p_ciphertext_b64);
+            if (hasNewSecret) {
+              ssoCreds.set(args.p_org_id, {
+                org_id: args.p_org_id,
+                credential_purpose: "oidc_client_secret",
+                encryption_version: args.p_encryption_version,
+                key_version: args.p_key_version,
+                nonce_b64: args.p_nonce_b64,
+                auth_tag_b64: args.p_auth_tag_b64,
+                ciphertext_b64: args.p_ciphertext_b64,
+              });
+            }
+            const row = {
+              org_id: args.p_org_id,
+              protocol: args.p_protocol,
+              idp_issuer: args.p_idp_issuer,
+              sso_login_url: args.p_sso_login_url,
+              sp_entity_id: args.p_sp_entity_id,
+              acs_url: args.p_acs_url,
+              certificate_pem: args.p_certificate_pem,
+              client_id: args.p_client_id,
+              client_secret_configured: hasNewSecret || ssoCreds.has(args.p_org_id),
+              is_active: false,
+              verified_at: null,
+              updated_at: new Date().toISOString(),
+            };
+            ssoConfigs.set(args.p_org_id, row);
+            return { data: row, error: null };
+          }
+          return { data: null, error: null };
+        },
+        from: (table: string) => ({
+          select: () => ({
+            eq: (_col: string, val: string) => ({
+              maybeSingle: async () => ({
+                data: table === "sso_configurations" ? ssoConfigs.get(val) ?? null : null,
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      } as any);
+
       const postRes = await ssoPost(
         new NextRequest("http://localhost:3000/api/enterprise/sso", {
           method: "POST",
@@ -175,6 +230,21 @@ describe("NEXORA 0.4.12 — Production Security Readiness Regression Suite", () 
       expect(postJson.config.clientSecretConfigured).toBe(true);
       expect(postJson.config.clientSecret).toBeUndefined();
       expect(JSON.stringify(postJson)).not.toContain("super_sensitive_oidc_secret");
+
+      const getRes = await ssoGet(
+        new NextRequest("http://localhost:3000/api/enterprise/sso", {
+          headers: {
+            "x-test-user-id": "usr_real_admin",
+            "x-test-role": "admin",
+            "x-test-org-id": orgId,
+          },
+        })
+      );
+      expect(getRes.status).toBe(200);
+      const getJson = await getRes.json();
+      expect(getJson.config.clientSecretConfigured).toBe(true);
+      expect(getJson.config.clientSecret).toBeUndefined();
+      expect(JSON.stringify(getJson)).not.toContain("super_sensitive_oidc_secret");
     });
   });
 

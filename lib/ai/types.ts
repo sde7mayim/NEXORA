@@ -10,6 +10,7 @@ export interface ModelCapabilities {
   supportsWebSearch: boolean;
   supportsJsonOutput: boolean;
   supportsImageGeneration?: boolean;
+  supportsImageEditing?: boolean;
   supportsMusicGeneration?: boolean;
   supportsVideoGeneration?: boolean;
   supportsAudioTranscription?: boolean;
@@ -20,12 +21,24 @@ export interface ModelCapabilities {
   maxDurationSeconds?: number;
 }
 
+export interface ModelReliabilityConfig {
+  timeoutMs: number;
+  maxRetries: number;
+  backoffMs?: number;
+}
+
+export interface ModelUsageLimits {
+  requestsPerMinute?: number;
+  monthlyQuota?: number;
+}
+
 export interface ExternalModel {
   id: string;
   providerKey: ProviderKey;
   providerModelId: string;
   displayName: string;
   description: string;
+  version?: string;
   identifierKind: "immutable_snapshot" | "mutable_alias";
   capabilities: ModelCapabilities;
   contextWindow: number;
@@ -36,6 +49,8 @@ export interface ExternalModel {
   verifiedAt: string;
   endpointUrl?: string;
   planEligibility?: Array<"free" | "pro" | "family" | "enterprise">;
+  usageLimits?: ModelUsageLimits;
+  reliability?: ModelReliabilityConfig;
   providerConfig?: Record<string, any>;
 }
 
@@ -49,7 +64,8 @@ export interface NexoraModelFamily {
     | "nexora-vision"
     | "nexora-image"
     | "nexora-music"
-    | "nexora-video";
+    | "nexora-video"
+    | "nexora-lyrics";
   displayName: string;
   description: string;
   status: "active" | "disabled";

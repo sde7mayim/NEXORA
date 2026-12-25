@@ -3,24 +3,39 @@ import { ModelRegistry } from "@/lib/ai/model-registry";
 import { ModelRouter } from "@/lib/ai/router";
 import { ProviderStatusService, AIProviderKey } from "@/lib/ai/provider-status";
 import { PlanTier } from "@/lib/entitlements/types";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { EntitlementEngine } from "@/lib/entitlements/engine";
+import { ensureAdminConfigLoaded } from "@/lib/admin/model-admin";
 
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const plan = (searchParams.get("plan") || "free") as PlanTier;
+  ensureAdminConfigLoaded();
+  const auth = await resolveServerAuth(req, { requireAuth: false });
+  const plan = (auth.isAuthenticated ? auth.planTier : "free") as PlanTier;
 
   const eligible = ModelRegistry.getEligibleModelsForPlan(plan);
   const providerStatuses = ProviderStatusService.getSafeStatusSummary();
   const defaultModelId = ModelRouter.getDefaultModelSelection(plan);
+  const planConfig = EntitlementEngine.getPlanConfig(plan);
 
-  const enhancedExternalModels = eligible.externalModels.map((m) => {
-    const isConfigured = ProviderStatusService.isConfigured(m.providerKey as AIProviderKey);
-    const status = providerStatuses[m.providerKey as AIProviderKey]?.state || "not_configured";
-    return {
-      ...m,
-      isConfigured,
-      status,
-    };
-  });
+  const enhancedExternalModels = eligible.externalModels
+    .filter((m) => {
+      if (planConfig.allowedModels && planConfig.allowedModels.length > 0) {
+        return planConfig.allowedModels.includes(m.id);
+      }
+      return true;
+    })
+    .map((m) => {
+      const isConfigured = ProviderStatusService.isConfigured(m.providerKey as AIProviderKey);
+      const status = isConfigured
+        ? providerStatuses[m.providerKey as AIProviderKey]?.state || "available"
+        : "not_configured";
+      return {
+        ...m,
+        isConfigured,
+        status,
+        inferenceStatus: isConfigured ? "available" : "not_configured",
+      };
+    });
 
   const enhancedNexoraModels = eligible.nexoraModels.map((f) => {
     try {
@@ -42,6 +57,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     plan,
+    planConfig,
     defaultModelId,
     providerStatuses,
     nexoraModels: enhancedNexoraModels,

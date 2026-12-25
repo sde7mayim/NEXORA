@@ -125,12 +125,30 @@ export class CircuitBreaker {
   }
 
   /**
+   * Returns current circuit status for a specific provider.
+   */
+  static getStatus(providerKey: string): CircuitStatus {
+    const circuit = this.getCircuit(providerKey);
+    // Evaluate recovery window dynamically on read
+    this.isAvailable(providerKey);
+    return {
+      providerKey,
+      state: circuit.state,
+      consecutiveFailures: circuit.failures,
+      lastFailureTime: circuit.lastFailureTime || undefined,
+      lastStateChange: circuit.lastStateChange,
+    };
+  }
+
+  /**
    * Returns current status of all tracked provider circuits.
    */
   static getAllStatuses(): CircuitStatus[] {
     // Ensure standard providers are tracked
     this.getCircuit("openai");
     this.getCircuit("anthropic");
+    this.getCircuit("gemini");
+    this.getCircuit("huggingface");
 
     return Array.from(this.circuits.entries()).map(([key, val]) => ({
       providerKey: key,

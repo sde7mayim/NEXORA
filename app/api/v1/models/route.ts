@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateApiRequest, recordRequestUsage } from "@/lib/api-keys/auth-middleware";
 import { ModelRegistry, NEXORA_MODEL_FAMILIES } from "@/lib/ai/model-registry";
 import { ProviderStatusService } from "@/lib/ai/provider-status";
+import { HuggingFaceImageAdapter } from "@/lib/ai/creative/huggingface-image-adapter";
+import { HuggingFaceMusicAdapter } from "@/lib/ai/creative/huggingface-music-adapter";
+import { MusicProviderAdapter } from "@/lib/ai/creative/music-provider-adapter";
 
 export async function GET(req: NextRequest) {
   // Validate API key with models:read scope
@@ -13,29 +16,56 @@ export async function GET(req: NextRequest) {
   const { context } = auth;
   const endpoint = "/api/v1/models";
 
-  // Check actual runtime provider configuration
+  // Check actual runtime provider configuration (never treating placeholders as configured)
   const configuredProviders = ProviderStatusService.getConfiguredProviders();
   const hasTextInference = configuredProviders.length > 0;
-  const isHfConfigured = Boolean(
-    process.env.HF_TOKEN &&
-    !process.env.HF_TOKEN.includes("placeholder") &&
-    !process.env.HF_TOKEN.includes("your-huggingface-token")
+  const isHfConfigured =
+    HuggingFaceImageAdapter.isConfigured() || HuggingFaceMusicAdapter.isConfigured();
+  const isImageConfigured = Boolean(
+    isHfConfigured ||
+    configuredProviders.includes("gemini") ||
+    configuredProviders.includes("openai") ||
+    (process.env.REPLICATE_API_TOKEN &&
+      !process.env.REPLICATE_API_TOKEN.includes("placeholder") &&
+      !process.env.REPLICATE_API_TOKEN.includes("...your-"))
   );
   const isMusicConfigured = Boolean(
     isHfConfigured ||
-    (process.env.SUNO_API_KEY && !process.env.SUNO_API_KEY.includes("placeholder")) ||
-    (process.env.REPLICATE_API_TOKEN && !process.env.REPLICATE_API_TOKEN.includes("placeholder")) ||
-    process.env.ENABLE_BUILTIN_SYNTHESIZER !== "false"
+    MusicProviderAdapter.isProviderConfigured("suno") ||
+    MusicProviderAdapter.isProviderConfigured("replicate") ||
+    MusicProviderAdapter.isProviderConfigured("elevenlabs")
   );
   const isVideoConfigured = Boolean(
     isHfConfigured ||
-    (process.env.REPLICATE_API_TOKEN && !process.env.REPLICATE_API_TOKEN.includes("placeholder"))
+    (process.env.REPLICATE_API_TOKEN &&
+      !process.env.REPLICATE_API_TOKEN.includes("placeholder") &&
+      !process.env.REPLICATE_API_TOKEN.includes("...your-"))
   );
 
-  // 1. LLM Chat Models from ModelRegistry
+  // 1. LLM & Branded Models from ModelRegistry (checking active routes + configured providers)
   const chatModels = NEXORA_MODEL_FAMILIES.map((family) => {
     const primaryVersion = ModelRegistry.getModelVersion(`${family.slug}@1.0.0`);
-    const status = hasTextInference ? "available" : "not_configured";
+    const activeRoutes = primaryVersion ? ModelRegistry.getRoutesForVersion(primaryVersion.id) : [];
+    const hasConfiguredRoute =
+      activeRoutes.length > 0 &&
+      activeRoutes.some((r) =>
+        ProviderStatusService.isConfigured(
+          (ModelRegistry.getExternalModel(r.externalModelId)?.providerKey || "openai") as any
+        )
+      );
+    const isCreativeConfigured =
+      family.slug === "nexora-image"
+        ? isImageConfigured && activeRoutes.length > 0
+        : family.slug === "nexora-music"
+          ? isMusicConfigured && activeRoutes.length > 0
+          : family.slug === "nexora-video"
+            ? isVideoConfigured && activeRoutes.length > 0
+            : hasTextInference && hasConfiguredRoute;
+    const status = isCreativeConfigured ? "available" : "not_configured";
+    const apiModality =
+      family.primaryModality === "document" || !family.primaryModality
+        ? "text"
+        : family.primaryModality;
 
     return {
       id: family.slug,
@@ -43,16 +73,16 @@ export async function GET(req: NextRequest) {
       display_name: family.displayName || family.slug,
       object: "model",
       created: 1729500000,
-      modality: "text" as const,
+      modality: apiModality,
       provider: "Nexora Intelligent Router",
-      owned_by: "Multi-Provider (Google DeepMind / OpenAI / Anthropic)",
+      owned_by: "Multi-Provider (Google DeepMind / OpenAI / Anthropic / Hugging Face)",
       routed_by: "Nexora Router" as const,
       inference_status: status,
       availability_status: status,
-      is_configured: hasTextInference,
+      is_configured: isCreativeConfigured,
       is_sandbox_only: false,
       active_providers: configuredProviders,
-      type: "chat",
+      type: apiModality === "text" ? "chat" : apiModality,
       permission: [],
       root: family.slug,
       parent: null,
@@ -95,9 +125,16 @@ export async function GET(req: NextRequest) {
       provider: "Hugging Face ZeroGPU Spaces",
       owned_by: "Black Forest Labs (routed via Hugging Face ZeroGPU)",
       routed_by: "Direct Adapter" as const,
-      inference_status: isHfConfigured ? "available" : "not_configured",
-      availability_status: isHfConfigured ? "available" : "not_configured",
-      is_configured: isHfConfigured,
+      inference_status:
+        isHfConfigured && Boolean(ModelRegistry.getExternalModel("huggingface:flux-schnell"))
+          ? "available"
+          : "not_configured",
+      availability_status:
+        isHfConfigured && Boolean(ModelRegistry.getExternalModel("huggingface:flux-schnell"))
+          ? "available"
+          : "not_configured",
+      is_configured:
+        isHfConfigured && Boolean(ModelRegistry.getExternalModel("huggingface:flux-schnell")),
       is_sandbox_only: false,
       type: "image",
       description:

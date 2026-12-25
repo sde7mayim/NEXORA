@@ -15,6 +15,7 @@
  * - Seamless automatic failover across verified providers
  */
 
+import { randomInt, randomUUID } from "crypto";
 import { ImageAspectRatio, ImageStylePreset, CreativeErrorCategory } from "./creative-types";
 import { SelfHostedImageAdapter } from "./self-hosted-image-adapter";
 import { HuggingFaceImageAdapter } from "./huggingface-image-adapter";
@@ -30,6 +31,8 @@ export interface ImageGenerationParams {
   width?: number;
   height?: number;
   provider?: ImageProviderType;
+  requestedModel?: string;
+  allowFallback?: boolean;
   quality?: "standard" | "hd";
 }
 
@@ -41,7 +44,17 @@ export interface ImageGenerationResult {
   width: number;
   height: number;
   format: string;
+  jobId?: string;
+  seed?: number;
   isFallback?: boolean;
+}
+
+export interface ImageEditParams {
+  sourceBytes: Buffer;
+  sourceMimeType: string;
+  instruction: string;
+  aspectRatio?: ImageAspectRatio;
+  provider?: ImageProviderType;
 }
 
 export class ImageProviderAdapter {
@@ -149,7 +162,7 @@ export class ImageProviderAdapter {
       ...params,
       width,
       height,
-      seed: params.seed ?? Math.floor(Math.random() * 10000000),
+      seed: params.seed ?? randomInt(1, 2147483647),
     };
 
     // 1. Explicit provider routing
@@ -193,9 +206,19 @@ export class ImageProviderAdapter {
         if (err?.category) providerCategories.push(err.category);
 
         const hasExternalKeys = Boolean(
-          (process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.includes("your-gemini-key") && !process.env.GEMINI_API_KEY.includes("your-google-key")) ||
-          (process.env.OPENAI_API_KEY && !process.env.OPENAI_API_KEY.includes("your-openai-key")) ||
-          (process.env.REPLICATE_API_TOKEN && !process.env.REPLICATE_API_TOKEN.includes("your-replicate-token")) ||
+          (process.env.GEMINI_API_KEY &&
+            !process.env.GEMINI_API_KEY.includes("your-gemini-key") &&
+            !process.env.GEMINI_API_KEY.includes("your-google-key") &&
+            !process.env.GEMINI_API_KEY.includes("placeholder") &&
+            !process.env.GEMINI_API_KEY.includes("...your-")) ||
+          (process.env.OPENAI_API_KEY &&
+            !process.env.OPENAI_API_KEY.includes("your-openai-key") &&
+            !process.env.OPENAI_API_KEY.includes("placeholder") &&
+            !process.env.OPENAI_API_KEY.includes("...your-")) ||
+          (process.env.REPLICATE_API_TOKEN &&
+            !process.env.REPLICATE_API_TOKEN.includes("your-replicate-token") &&
+            !process.env.REPLICATE_API_TOKEN.includes("placeholder") &&
+            !process.env.REPLICATE_API_TOKEN.includes("...your-")) ||
           HuggingFaceImageAdapter.isConfigured()
         );
 
@@ -220,7 +243,13 @@ export class ImageProviderAdapter {
 
     // Attempt 2: Google Gemini (gemini-2.5-flash-image)
     const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-    if (geminiKey && !geminiKey.includes("your-gemini-key") && !geminiKey.includes("your-google-key")) {
+    if (
+      geminiKey &&
+      !geminiKey.includes("your-gemini-key") &&
+      !geminiKey.includes("your-google-key") &&
+      !geminiKey.includes("placeholder") &&
+      !geminiKey.includes("...your-")
+    ) {
       try {
         const res = await this.generateGemini(activeParams);
         return { ...res, isFallback: errors.length > 0 };
@@ -232,7 +261,13 @@ export class ImageProviderAdapter {
     }
 
     // Attempt 3: OpenAI (gpt-image-1.5 / dall-e-3)
-    if (process.env.OPENAI_API_KEY && !process.env.OPENAI_API_KEY.includes("your-openai-key")) {
+    const openaiKey = process.env.OPENAI_API_KEY;
+    if (
+      openaiKey &&
+      !openaiKey.includes("your-openai-key") &&
+      !openaiKey.includes("placeholder") &&
+      !openaiKey.includes("...your-")
+    ) {
       try {
         const res = await this.generateOpenAI(activeParams);
         return { ...res, isFallback: errors.length > 0 };
@@ -244,7 +279,13 @@ export class ImageProviderAdapter {
     }
 
     // Attempt 4: Replicate FLUX
-    if (process.env.REPLICATE_API_TOKEN && !process.env.REPLICATE_API_TOKEN.includes("your-replicate-token")) {
+    const replicateToken = process.env.REPLICATE_API_TOKEN;
+    if (
+      replicateToken &&
+      !replicateToken.includes("your-replicate-token") &&
+      !replicateToken.includes("placeholder") &&
+      !replicateToken.includes("...your-")
+    ) {
       try {
         const res = await this.generateReplicate(activeParams);
         return { ...res, isFallback: true };
@@ -275,8 +316,11 @@ export class ImageProviderAdapter {
       throw aggregateErr;
     }
 
-    // Offline / unit test fallback when no external providers are configured
-    if (process.env.NODE_ENV === "test" || process.env.VITEST === "true") {
+    // Offline / unit test fallback when no external providers are configured and fallback is permitted
+    if (
+      activeParams.allowFallback !== false &&
+      (process.env.NODE_ENV === "test" || process.env.VITEST === "true")
+    ) {
       try {
         const res = await this.generateSyntheticImage(activeParams);
         return { ...res, isFallback: true };
@@ -285,7 +329,9 @@ export class ImageProviderAdapter {
       }
     }
 
-    throw new Error("No image generation engine configured. Set NEXORA_IMAGE_ENGINE_URL for local open-weight inference, or add GEMINI_API_KEY or OPENAI_API_KEY in .env.local.");
+    throw new Error(
+      "No image generation engine configured. Configure HF_TOKEN, NEXORA_IMAGE_ENGINE_URL, GEMINI_API_KEY, or OPENAI_API_KEY in .env.local."
+    );
   }
 
   /**
@@ -313,6 +359,7 @@ export class ImageProviderAdapter {
 
     const res = await fetch(endpoint, {
       method: "POST",
+      cache: "no-store",
       headers: {
         "Content-Type": "application/json",
       },
@@ -404,6 +451,8 @@ export class ImageProviderAdapter {
       width,
       height,
       format: mimeType.replace("image/", "") || "png",
+      jobId: randomUUID(),
+      seed: params.seed,
     };
   }
 
@@ -448,6 +497,7 @@ export class ImageProviderAdapter {
 
     const res = await fetch("https://api.openai.com/v1/images/generations", {
       method: "POST",
+      cache: "no-store",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -532,7 +582,182 @@ export class ImageProviderAdapter {
       width,
       height,
       format: "png",
+      jobId: randomUUID(),
+      seed: params.seed,
     };
+  }
+
+  /**
+   * Real upstream multimodal image editing (supports Gemini Image and OpenAI Image Edit APIs).
+   * Rejects providers that do not support in-place image editing instead of synthesizing fake SVG overlays.
+   */
+  static async editImage(params: ImageEditParams): Promise<ImageGenerationResult> {
+    const requestedProvider = (params.provider || "auto").toLowerCase() as ImageProviderType;
+    const { width, height } = this.resolveDimensions(params.aspectRatio || "1:1");
+    const cleanInstruction = params.instruction.trim();
+
+    if (requestedProvider === "huggingface") {
+      const err: any = new Error(
+        "Hugging Face text-to-image models (FLUX.1-schnell / SDXL-Lightning) do not support native in-place image editing. Configure GEMINI_API_KEY or OPENAI_API_KEY to enable image editing."
+      );
+      err.category = "unsupported_model";
+      throw err;
+    }
+
+    const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+    const hasGemini = Boolean(
+      geminiKey &&
+        !geminiKey.includes("your-gemini-key") &&
+        !geminiKey.includes("your-google-key") &&
+        !geminiKey.includes("placeholder") &&
+        !geminiKey.includes("...your-")
+    );
+
+    const openaiKey = process.env.OPENAI_API_KEY;
+    const hasOpenAI = Boolean(
+      openaiKey &&
+        !openaiKey.includes("your-openai-key") &&
+        !openaiKey.includes("placeholder") &&
+        !openaiKey.includes("...your-")
+    );
+
+    if (requestedProvider === "gemini" || (requestedProvider === "auto" && hasGemini)) {
+      if (!hasGemini) {
+        const err: any = new Error(
+          "GEMINI_API_KEY is not configured for image editing."
+        );
+        err.category = "missing_api_key";
+        throw err;
+      }
+
+      const modelName = process.env.GEMINI_IMAGE_MODEL || "gemini-2.5-flash-image";
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiKey}`;
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: params.sourceMimeType,
+                    data: params.sourceBytes.toString("base64"),
+                  },
+                },
+                {
+                  text: cleanInstruction,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ["IMAGE"],
+          },
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        const msg = errData?.error?.message || `HTTP ${res.status}`;
+        const err: any = new Error(`Google Gemini Image Edit Error: ${msg}`);
+        err.category = res.status === 401 || res.status === 403 ? "invalid_credentials" : res.status === 429 ? "rate_limited" : "provider_unavailable";
+        throw err;
+      }
+
+      const data = await res.json();
+      const candidate = data?.candidates?.[0];
+      const imgPart = candidate?.content?.parts?.find((p: any) => p.inlineData?.data);
+      const b64 = imgPart?.inlineData?.data;
+      const mimeType = imgPart?.inlineData?.mimeType || "image/png";
+      if (!b64) {
+        const err: any = new Error("Google Gemini did not return an edited image payload.");
+        err.category = "invalid_response";
+        throw err;
+      }
+
+      const mediaUrl = `data:${mimeType};base64,${b64}`;
+      this.validateImageData(mediaUrl, width, height);
+
+      return {
+        mediaUrl,
+        revisedPrompt: cleanInstruction,
+        provider: "Google Gemini",
+        model: modelName,
+        width,
+        height,
+        format: mimeType,
+        jobId: randomUUID(),
+      };
+    }
+
+    if (requestedProvider === "openai" || (requestedProvider === "auto" && hasOpenAI)) {
+      if (!hasOpenAI) {
+        const err: any = new Error("OPENAI_API_KEY is not configured for image editing.");
+        err.category = "missing_api_key";
+        throw err;
+      }
+
+      const editModel = process.env.OPENAI_IMAGE_EDIT_MODEL || "gpt-image-1";
+      const formData = new FormData();
+      const blob = new Blob([new Uint8Array(params.sourceBytes)], {
+        type: params.sourceMimeType || "image/png",
+      });
+      formData.append("image", blob, "source.png");
+      formData.append("prompt", cleanInstruction);
+      formData.append("model", editModel);
+      formData.append("n", "1");
+
+      const res = await fetch("https://api.openai.com/v1/images/edits", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${openaiKey}`,
+        },
+        body: formData,
+        signal: AbortSignal.timeout(45000),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        const msg = errData?.error?.message || `HTTP ${res.status}`;
+        const err: any = new Error(`OpenAI Image Edit Error: ${msg}`);
+        err.category = res.status === 401 || res.status === 403 ? "invalid_credentials" : res.status === 429 ? "rate_limited" : "provider_unavailable";
+        throw err;
+      }
+
+      const data = await res.json();
+      const item = data?.data?.[0];
+      const mediaUrl =
+        item?.url || (item?.b64_json ? `data:image/png;base64,${item.b64_json}` : undefined);
+      if (!mediaUrl) {
+        const err: any = new Error("OpenAI did not return an edited image payload.");
+        err.category = "invalid_response";
+        throw err;
+      }
+
+      this.validateImageData(mediaUrl, width, height);
+
+      return {
+        mediaUrl,
+        revisedPrompt: item?.revised_prompt || cleanInstruction,
+        provider: "OpenAI",
+        model: editModel,
+        width,
+        height,
+        format: "image/png",
+        jobId: randomUUID(),
+      };
+    }
+
+    const err: any = new Error(
+      "Image editing requires an editing-capable provider configured with credentials (GEMINI_API_KEY or OPENAI_API_KEY). Hugging Face FLUX.1-schnell supports text-to-image only."
+    );
+    err.category = "missing_api_key";
+    throw err;
   }
 
   /**

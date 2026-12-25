@@ -390,14 +390,20 @@ export function CreativeArtifactCard({ artifact, onAction }: CreativeArtifactCar
               <Maximize2 className="w-4 h-4" />
             </button>
 
-            {artifact.mediaUrl && (
+            {(artifact.mediaUrl || artifact.persistentUrl) && (
               <button
-                onClick={() =>
+                onClick={() => {
+                  const targetUrl = artifact.mediaUrl || artifact.persistentUrl!;
+                  const ext = targetUrl.includes("image/webp") || imgMeta?.format?.includes("webp")
+                    ? "webp"
+                    : targetUrl.includes("image/jpeg") || targetUrl.includes(".jpg") || imgMeta?.format?.includes("jpeg")
+                    ? "jpg"
+                    : "png";
                   handleDownloadMedia(
-                    artifact.mediaUrl!,
-                    `nexora-${isEdited ? "edited" : "image"}-${Date.now()}.png`
-                  )
-                }
+                    targetUrl,
+                    `nexora-${isEdited ? "edited" : "image"}-${Date.now()}.${ext}`
+                  );
+                }}
                 className="p-1.5 text-purple-400 hover:text-purple-300 rounded-lg hover:bg-purple-500/10 transition-colors"
                 title="Download image"
               >
@@ -475,7 +481,11 @@ export function CreativeArtifactCard({ artifact, onAction }: CreativeArtifactCar
                 <button
                   onClick={() =>
                     onAction("edit-image", {
-                      originalImageUrl: currentDisplayUrl,
+                      originalImageUrl: imgMeta?.originalImagePreviewUrl || currentDisplayUrl,
+                      latestImageUrl: currentDisplayUrl,
+                      parentArtifactId: artifact.id,
+                      version: (imgMeta?.version || 0) + 1,
+                      previousHistory: imgMeta?.editHistory || [],
                       prompt: imgMeta?.prompt,
                     })
                   }
@@ -483,7 +493,7 @@ export function CreativeArtifactCard({ artifact, onAction }: CreativeArtifactCar
                   title="Edit this image"
                 >
                   <Edit3 className="w-3 h-3" />
-                  <span>Edit</span>
+                  <span>{isEdited ? `Edit v${imgMeta?.version || 1}` : "Edit"}</span>
                 </button>
               </>
             )}
@@ -501,9 +511,15 @@ export function CreativeArtifactCard({ artifact, onAction }: CreativeArtifactCar
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
+                    const targetUrl = artifact.mediaUrl || artifact.persistentUrl!;
+                    const ext = targetUrl.includes("image/webp") || imgMeta?.format?.includes("webp")
+                      ? "webp"
+                      : targetUrl.includes("image/jpeg") || targetUrl.includes(".jpg") || imgMeta?.format?.includes("jpeg")
+                      ? "jpg"
+                      : "png";
                     handleDownloadMedia(
-                      artifact.mediaUrl!,
-                      `nexora-${isEdited ? "edited" : "image"}-${Date.now()}.png`
+                      targetUrl,
+                      `nexora-${isEdited ? "edited" : "image"}-${Date.now()}.${ext}`
                     );
                   }}
                   className="p-2.5 rounded-full bg-zinc-900/90 text-white hover:bg-purple-600 transition-colors shadow-lg"
@@ -588,7 +604,12 @@ export function CreativeArtifactCard({ artifact, onAction }: CreativeArtifactCar
     return (
       <div className="my-3 rounded-2xl overflow-hidden border border-purple-500/20 bg-slate-950/80 shadow-2xl backdrop-blur-xl transition-all hover:border-purple-500/40">
         <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-purple-950/40 to-slate-900/60 border-b border-white/5">
-          <span className="text-xs font-bold text-white tracking-wide">{artifact.title}</span>
+          <div>
+            <span className="text-xs font-bold text-white tracking-wide">{artifact.title}</span>
+            {artifact.subtitle && (
+              <div className="text-[10px] text-zinc-400">{artifact.subtitle}</div>
+            )}
+          </div>
           {artifact.mediaUrl && (
             <button
               onClick={() => handleDownloadMedia(artifact.mediaUrl!, `nexora-video-${Date.now()}.mp4`)}
@@ -615,6 +636,15 @@ export function CreativeArtifactCard({ artifact, onAction }: CreativeArtifactCar
             </div>
           )}
         </div>
+        {artifact.videoMetadata && (
+          <div className="px-4 py-2 bg-slate-900/60 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400 font-mono">
+            <span>{artifact.videoMetadata.provider} • {artifact.videoMetadata.model || "video"}</span>
+            <span>
+              {artifact.videoMetadata.aspectRatio || "16:9"} • {artifact.videoMetadata.durationSeconds || 5}s
+              {artifact.videoMetadata.jobId ? ` • job:${artifact.videoMetadata.jobId.slice(0, 8)}` : ""}
+            </span>
+          </div>
+        )}
       </div>
     );
   }
@@ -1128,16 +1158,23 @@ export function CreativeArtifactCard({ artifact, onAction }: CreativeArtifactCar
               </button>
             )}
 
-            {artifact.mediaUrl && (
+            {(artifact.mediaUrl || artifact.persistentUrl) && (
               <button
-                onClick={() =>
+                onClick={() => {
+                  const targetUrl = artifact.mediaUrl || artifact.persistentUrl!;
+                  const audioExt =
+                    meta.format === "audio/aac" || targetUrl.includes("audio/aac") || targetUrl.endsWith(".aac")
+                      ? "aac"
+                      : meta.format === "audio/mp3" || meta.format === "audio/mpeg" || targetUrl.includes("audio/mp3") || targetUrl.endsWith(".mp3")
+                      ? "mp3"
+                      : "wav";
                   handleDownloadMedia(
-                    artifact.mediaUrl!,
-                    `nexora-music-${meta.title.replace(/[^\w]/g, "_")}.wav`
-                  )
-                }
+                    targetUrl,
+                    `nexora-music-${meta.title.replace(/[^\w]/g, "_")}.${audioExt}`
+                  );
+                }}
                 className="p-1.5 text-indigo-400 hover:text-indigo-300 rounded-lg hover:bg-indigo-500/10 transition-colors"
-                title="Download Track (.wav)"
+                title="Download Track"
               >
                 <Download className="w-4 h-4" />
               </button>

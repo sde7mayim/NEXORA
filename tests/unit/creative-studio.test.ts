@@ -281,38 +281,79 @@ describe("Nexora AI Creative Studio Inside Normal Chat", () => {
   });
 
   describe("3. AI Image Editing", () => {
-    it("should edit an uploaded image and produce real modified image output", async () => {
-      const sampleInputUrl =
-        "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400'%3E%3Crect width='100%25' height='100%25' fill='%236366f1'/%3E%3C/svg%3E";
+    it("returns honest unsupported status instead of fake SVG overlays when no editing provider is configured", async () => {
+      const samplePngUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      const origGemini = process.env.GEMINI_API_KEY;
+      const origOpenai = process.env.OPENAI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
 
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: sampleInputUrl,
-        instruction: "Remove background",
-        operation: "remove-bg",
-      });
+      try {
+        const artifact = await ImageCreativeService.editImage({
+          originalImageUrl: samplePngUrl,
+          instruction: "Remove background",
+          operation: "remove-bg",
+        });
 
-      expect(artifact.type).toBe("edited-image");
-      expect(artifact.status).toBe("ready");
-      expect(artifact.mediaUrl).toBeDefined();
-      expect(artifact.mediaUrl?.startsWith("data:image/svg+xml")).toBe(true);
-      expect(artifact.imageMetadata?.originalImagePreviewUrl).toBe(sampleInputUrl);
-      expect(artifact.imageMetadata?.editOperation).toBe("remove-bg");
+        expect(artifact.type).toBe("edited-image");
+        expect(artifact.status).toBe("unsupported");
+        expect(artifact.mediaUrl).toBeUndefined();
+        expect(artifact.imageMetadata?.originalImagePreviewUrl).toBe(samplePngUrl);
+        expect(artifact.imageMetadata?.editOperation).toBe("remove-bg");
+      } finally {
+        if (origGemini) process.env.GEMINI_API_KEY = origGemini;
+        if (origOpenai) process.env.OPENAI_API_KEY = origOpenai;
+      }
     });
 
-    it("should replace background with custom scene and preserve original image reference", async () => {
-      const sampleInputUrl =
-        "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400'%3E%3Ccircle cx='200' cy='200' r='100' fill='%23ec4899'/%3E%3C/svg%3E";
+    it("edits an image via configured provider without SVG wrappers or Nexora watermarks and preserves history", async () => {
+      const samplePngUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      const editedPngB64 = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]),
+        Buffer.alloc(256, 0x33),
+      ]).toString("base64");
 
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: sampleInputUrl,
-        instruction: "Replace background with beach at sunset",
-        operation: "replace-bg",
-        targetBackground: "beach",
-      });
+      const origGemini = process.env.GEMINI_API_KEY;
+      process.env.GEMINI_API_KEY = "AIzaSyTestEditKeyMock123456";
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ inlineData: { mimeType: "image/png", data: editedPngB64 } }],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
 
-      expect(artifact.type).toBe("edited-image");
-      expect(artifact.imageMetadata?.editOperation).toBe("replace-bg");
-      expect(decodeURIComponent(artifact.mediaUrl!)).toContain("linear-gradient");
+      try {
+        const artifact = await ImageCreativeService.editImage({
+          originalImageUrl: samplePngUrl,
+          instruction: "Replace background with beach at sunset",
+          operation: "replace-bg",
+          targetBackground: "beach",
+        });
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(artifact.type).toBe("edited-image");
+        expect(artifact.status).toBe("ready");
+        expect(artifact.mediaUrl?.startsWith("data:image/png;base64,")).toBe(true);
+        expect(artifact.mediaUrl).not.toContain("data:image/svg+xml");
+        expect(artifact.imageMetadata?.originalImagePreviewUrl).toBe(samplePngUrl);
+        expect(artifact.imageMetadata?.editOperation).toBe("replace-bg");
+        expect(artifact.imageMetadata?.editHistory).toHaveLength(1);
+        expect(artifact.imageMetadata?.editHistory?.[0].version).toBe(1);
+      } finally {
+        fetchSpy.mockRestore();
+        if (origGemini) process.env.GEMINI_API_KEY = origGemini;
+        else delete process.env.GEMINI_API_KEY;
+      }
     });
   });
 

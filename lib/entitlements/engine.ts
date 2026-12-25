@@ -1,5 +1,6 @@
-import { PLAN_CONFIGS, PlanTier, QuotaCheckResult } from "./types";
+import { PLAN_CONFIGS, PlanConfig, PlanTier, QuotaCheckResult } from "./types";
 import { createAdminClient, getSupabaseConfig } from "@/lib/supabase/admin";
+import { AdminConfigStore } from "@/lib/admin/config-store";
 
 export interface QuotaRecord {
   dailyMessagesUsed: number;
@@ -68,6 +69,109 @@ function getUtcPeriodKeys(userId: string) {
 
 export class EntitlementEngine {
   /**
+   * Resolves effective plan configuration including admin overrides,
+   * while guaranteeing core features (chat history, file uploads, web research) across all plans.
+   */
+  static getPlanConfig(planTier: PlanTier): PlanConfig {
+    const base = PLAN_CONFIGS[planTier] || PLAN_CONFIGS.free;
+    const override = AdminConfigStore.getPlanOverride(base.id);
+    if (!override) {
+      return { ...base };
+    }
+    return {
+      ...base,
+      ...override,
+      id: base.id,
+      chatHistoryEnabled: true,
+      fileUploadsEnabled: true,
+      webResearchEnabled: true,
+    };
+  }
+
+  /**
+   * Lists all configurable plan tiers with active overrides applied.
+   */
+  static listPlanConfigs(): Record<PlanTier, PlanConfig> {
+    return {
+      free: this.getPlanConfig("free"),
+      pro: this.getPlanConfig("pro"),
+      family: this.getPlanConfig("family"),
+      enterprise: this.getPlanConfig("enterprise"),
+    };
+  }
+
+  /**
+   * Updates configurable plan entitlements through administration.
+   * Rejects negative limits and preserves core history/upload/research access across all plans.
+   */
+  static updatePlanConfig(
+    planTier: PlanTier,
+    patch: Partial<PlanConfig>
+  ): PlanConfig {
+    const base = this.getPlanConfig(planTier);
+    const sanitized: Partial<PlanConfig> = {};
+
+    const nonNegativeIntFields: Array<keyof PlanConfig> = [
+      "dailyMessageLimit",
+      "monthlyMessageLimit",
+      "monthlyResearchLimit",
+      "monthlyImageGenerations",
+      "monthlyImageEdits",
+      "monthlyLyricsGenerations",
+      "monthlyMusicGenerations",
+      "monthlyVideoGenerations",
+      "monthlyAudioMinutes",
+      "maxContextTokens",
+      "maxFileSizeMB",
+      "maxStorageMB",
+      "retentionDays",
+      "maxWorkflowSteps",
+      "maxMembers",
+      "priceINR",
+      "priceUSD",
+    ];
+
+    for (const key of nonNegativeIntFields) {
+      if (patch[key] !== undefined) {
+        const num = Number(patch[key]);
+        if (!Number.isFinite(num) || num < 0) {
+          throw new Error(`Invalid negative or non-finite value for plan field '${String(key)}'.`);
+        }
+        (sanitized as Record<string, unknown>)[key] = Math.floor(num);
+      }
+    }
+
+    if (typeof patch.displayName === "string" && patch.displayName.trim()) {
+      sanitized.displayName = patch.displayName.trim();
+    }
+    if (typeof patch.agentEnabled === "boolean") {
+      sanitized.agentEnabled = patch.agentEnabled;
+    }
+    if (typeof patch.supportsTeams === "boolean") {
+      sanitized.supportsTeams = patch.supportsTeams;
+    }
+    if (typeof patch.prioritySupport === "boolean") {
+      sanitized.prioritySupport = patch.prioritySupport;
+    }
+    if (typeof patch.purchaseEnabled === "boolean") {
+      sanitized.purchaseEnabled = patch.purchaseEnabled;
+    }
+    if (Array.isArray(patch.allowedModels)) {
+      sanitized.allowedModels = patch.allowedModels
+        .filter((m): m is string => typeof m === "string" && m.trim().length > 0)
+        .map((m) => m.trim());
+    }
+
+    // Core capability invariant: all plans retain chat history, file uploads, and web research
+    sanitized.chatHistoryEnabled = true;
+    sanitized.fileUploadsEnabled = true;
+    sanitized.webResearchEnabled = true;
+
+    AdminConfigStore.setPlanOverride(base.id, sanitized);
+    return this.getPlanConfig(base.id);
+  }
+
+  /**
    * Returns current tracked daily/monthly usage counters for a user across categories.
    */
   static getTrackedUsage(userId: string): {
@@ -119,7 +223,7 @@ export class EntitlementEngine {
     planTier: PlanTier,
     currentUsage: { dailyMessages: number; monthlyMessages: number }
   ): QuotaCheckResult {
-    const plan = PLAN_CONFIGS[planTier];
+    const plan = this.getPlanConfig(planTier);
     const dailyRemaining = plan.dailyMessageLimit - currentUsage.dailyMessages;
     const monthlyRemaining = plan.monthlyMessageLimit - currentUsage.monthlyMessages;
 
@@ -161,7 +265,7 @@ export class EntitlementEngine {
     planTier: PlanTier,
     monthlyResearchUsed: number
   ): { allowed: boolean; reason?: string; used: number; limit: number } {
-    const plan = PLAN_CONFIGS[planTier];
+    const plan = this.getPlanConfig(planTier);
     const remaining = plan.monthlyResearchLimit - monthlyResearchUsed;
 
     if (remaining <= 0) {
@@ -188,7 +292,7 @@ export class EntitlementEngine {
     creativeType: "image" | "image-edit" | "lyrics" | "music" | "audio" | "video",
     monthlyUsed: number
   ): { allowed: boolean; reason?: string; used: number; limit: number } {
-    const plan = PLAN_CONFIGS[planTier];
+    const plan = this.getPlanConfig(planTier);
     let limit = 0;
     let label = "Creative generation";
 
@@ -214,7 +318,7 @@ export class EntitlementEngine {
         label = "Voice & audio minutes";
         break;
       case "video":
-        limit = planTier === "enterprise" ? 50 : planTier === "pro" ? 15 : 2;
+        limit = plan.monthlyVideoGenerations;
         label = "Video generation";
         break;
     }

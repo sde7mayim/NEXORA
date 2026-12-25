@@ -187,25 +187,35 @@ export class ModelOrchestrator {
               ? ModelOrchestrator.geminiAdapter
               : ModelOrchestrator.anthropicAdapter;
 
-          // Attempt with bounded retry for transient network/503 errors (max 2 total attempts per route)
+          // Attempt with per-model configured retry & backoff policy for transient network/503 errors
           let routeAttempt = 0;
-          const maxRouteAttempts = 2;
+          const configuredRetries = routeToTry.externalModel.reliability?.maxRetries ?? 1;
+          const maxRouteAttempts = Math.max(1, 1 + configuredRetries);
+          const backoffMs = routeToTry.externalModel.reliability?.backoffMs ?? 250;
+          const timeoutMs = routeToTry.externalModel.reliability?.timeoutMs ?? 30000;
+          const effectiveMaxTokens = request.maxTokens
+            ? Math.min(request.maxTokens, routeToTry.externalModel.maxOutputTokens)
+            : undefined;
           let routeSuccess = false;
 
           while (routeAttempt < maxRouteAttempts) {
             routeAttempt++;
+            const attemptStartedAt = Date.now();
             try {
               const stream = adapter.streamCompletion(
                 routeToTry.externalModel.providerModelId,
                 request.messages,
                 {
                   temperature: request.temperature,
-                  maxTokens: request.maxTokens,
+                  maxTokens: effectiveMaxTokens,
                 }
               );
 
               let streamedTokens = false;
               for await (const chunk of stream) {
+                if (Date.now() - attemptStartedAt > timeoutMs) {
+                  throw new Error(`Upstream stream exceeded model timeout (${timeoutMs}ms).`);
+                }
                 streamedTokens = true;
                 if (!ttftRecorded && chunk.textDelta) {
                   ttftRecorded = true;
@@ -258,7 +268,7 @@ export class ModelOrchestrator {
 
               // If transient failure and we have retry left, back off briefly
               if (routeAttempt < maxRouteAttempts) {
-                await ModelOrchestrator.sleep(250);
+                await ModelOrchestrator.sleep(backoffMs);
                 continue;
               } else {
                 attemptedFailures.push({

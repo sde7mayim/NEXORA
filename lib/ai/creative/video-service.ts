@@ -8,6 +8,7 @@
  * - Never returns storyboards, scene lists, prompt dumps, or fake video URLs
  */
 
+import { randomInt, randomUUID } from "crypto";
 import { CreativeArtifact, CreativeArtifactStatus, CreativeVideoMetadata } from "./creative-types";
 import { HuggingFaceVideoAdapter } from "./huggingface-video-adapter";
 import { MediaStorageService } from "./media-storage";
@@ -17,6 +18,8 @@ export interface GenerateVideoOptions {
   durationSeconds?: number;
   aspectRatio?: string;
   provider?: string;
+  requestedModel?: string;
+  allowFallback?: boolean;
   userId?: string;
   seed?: number;
 }
@@ -31,25 +34,38 @@ export class VideoCreativeService {
       durationSeconds = 5,
       aspectRatio = "16:9",
       provider = process.env.VIDEO_PROVIDER || "auto",
+      allowFallback = true,
     } = options;
+
+    const cleanPrompt = (prompt || "").trim();
+    const effectiveSeed = options.seed ?? randomInt(1, 999999);
+    const jobId = randomUUID();
 
     const isHfConfigured = HuggingFaceVideoAdapter.isConfigured();
     const replicateToken = process.env.REPLICATE_API_TOKEN;
+    const isReplicateConfigured = Boolean(
+      replicateToken &&
+        !replicateToken.includes("your-replicate-token") &&
+        !replicateToken.includes("placeholder") &&
+        !replicateToken.includes("...your-")
+    );
     const lumaKey = process.env.LUMA_API_KEY;
+    const isLumaConfigured = Boolean(
+      lumaKey && !lumaKey.includes("your-luma-key") && !lumaKey.includes("placeholder")
+    );
     const runwayKey = process.env.RUNWAY_API_KEY;
+    const isRunwayConfigured = Boolean(
+      runwayKey && !runwayKey.includes("your-runway-key") && !runwayKey.includes("placeholder")
+    );
 
-    // Check if any genuine video provider is configured
     const hasConfiguredProvider =
-      isHfConfigured ||
-      (replicateToken && !replicateToken.includes("your-replicate-token")) ||
-      (lumaKey && !lumaKey.includes("your-luma-key")) ||
-      (runwayKey && !runwayKey.includes("your-runway-key"));
+      isHfConfigured || isReplicateConfigured || isLumaConfigured || isRunwayConfigured;
 
     if (!hasConfiguredProvider || provider === "none") {
       return {
-        id: `art_vid_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: `art_vid_${Date.now()}_${randomUUID().slice(0, 8)}`,
         type: "video",
-        title: this.truncateTitle(prompt),
+        title: this.truncateTitle(cleanPrompt),
         subtitle: `VIDEO • ${aspectRatio} • Provider Not Configured`,
         mediaUrl: undefined,
         status: "unsupported",
@@ -57,82 +73,114 @@ export class VideoCreativeService {
           "AI Video Generation provider is not configured. Please configure HF_TOKEN, REPLICATE_API_TOKEN, LUMA_API_KEY, or RUNWAY_API_KEY in .env.local to enable video generation.",
         createdAt: new Date().toISOString(),
         videoMetadata: {
-          prompt,
+          prompt: cleanPrompt,
           durationSeconds,
           aspectRatio,
           provider: "None",
+          jobId,
+          seed: effectiveSeed,
         },
       };
     }
 
-    // Priority 1: Zero-Budget Hugging Face ZeroGPU Text-To-Video (Free, high-speed)
-    if (isHfConfigured && (provider === "auto" || provider === "huggingface" || provider === "zerogpu")) {
+    // Priority 1: Zero-Budget Hugging Face ZeroGPU Text-To-Video (Free)
+    if (provider === "huggingface" || provider === "zerogpu" || (provider === "auto" && isHfConfigured)) {
+      if (!isHfConfigured) {
+        return {
+          id: `art_vid_${Date.now()}_${randomUUID().slice(0, 8)}`,
+          type: "video",
+          title: this.truncateTitle(cleanPrompt),
+          subtitle: `VIDEO • ${aspectRatio} • HF_TOKEN Required`,
+          mediaUrl: undefined,
+          status: "unsupported",
+          errorMessage: "HF_TOKEN is not configured for Hugging Face ZeroGPU video generation.",
+          createdAt: new Date().toISOString(),
+          videoMetadata: {
+            prompt: cleanPrompt,
+            durationSeconds,
+            aspectRatio,
+            provider: "Hugging Face ZeroGPU",
+            jobId,
+            seed: effectiveSeed,
+          },
+        };
+      }
       try {
         const hfResult = await HuggingFaceVideoAdapter.generate({
-          prompt,
+          prompt: cleanPrompt,
           durationSeconds,
           aspectRatio,
+          seed: effectiveSeed,
         });
 
-        const artifactId = `art_vid_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        const artifactId = `art_vid_${Date.now()}_${randomUUID().slice(0, 8)}`;
         let persistentMediaUrl = hfResult.mediaUrl;
-        try {
-          persistentMediaUrl =
-            (await MediaStorageService.persistArtifactMedia({
-              id: artifactId,
-              userId: options.userId || "usr_alex",
-              mediaUrl: hfResult.mediaUrl,
-              type: "video",
-              mimeType: "video/mp4",
-            })) || hfResult.mediaUrl;
-        } catch (persistErr) {
-          console.warn("[VideoCreativeService] Local persistent media storage warning:", persistErr);
+        if (options.userId && hfResult.mediaUrl) {
+          try {
+            persistentMediaUrl =
+              (await MediaStorageService.persistArtifactMedia({
+                id: artifactId,
+                userId: options.userId,
+                mediaUrl: hfResult.mediaUrl,
+                type: "video",
+                mimeType: "video/mp4",
+              })) || hfResult.mediaUrl;
+          } catch (persistErr) {
+            console.warn("[VideoCreativeService] Local persistent media storage warning:", persistErr);
+          }
         }
 
         return {
           id: artifactId,
           type: "video",
-          title: this.truncateTitle(prompt),
+          title: this.truncateTitle(cleanPrompt),
           subtitle: `VIDEO • ${aspectRatio} • Hugging Face ZeroGPU (${hfResult.model})`,
           mediaUrl: persistentMediaUrl,
+          persistentUrl: persistentMediaUrl,
           status: "ready",
           createdAt: new Date().toISOString(),
           videoMetadata: {
-            prompt,
+            prompt: cleanPrompt,
             durationSeconds: hfResult.durationSeconds,
             aspectRatio,
             provider: "Hugging Face ZeroGPU",
             model: hfResult.model,
+            format: "video/mp4",
             fps: 16,
             resolution: "512x512",
+            jobId: hfResult.jobId,
+            seed: hfResult.seed,
           },
         };
       } catch (hfErr: any) {
         console.warn("[VideoCreativeService] HuggingFace video generation failed:", hfErr?.message || hfErr);
-        // If explicitly requested huggingface, do not fall over to paid providers
-        if (provider === "huggingface" || provider === "zerogpu") {
+        // Never silently switch to paid providers when huggingface explicitly chosen or allowFallback is false
+        if (provider === "huggingface" || provider === "zerogpu" || !allowFallback) {
           return {
-            id: `art_vid_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            id: `art_vid_${Date.now()}_${randomUUID().slice(0, 8)}`,
             type: "video",
-            title: this.truncateTitle(prompt),
+            title: this.truncateTitle(cleanPrompt),
             subtitle: `VIDEO • ${aspectRatio} • Hugging Face Failed`,
             mediaUrl: undefined,
             status: "failed",
             errorMessage: hfErr?.message || "Hugging Face ZeroGPU video generation failed.",
             createdAt: new Date().toISOString(),
             videoMetadata: {
-              prompt,
+              prompt: cleanPrompt,
               provider: "Hugging Face ZeroGPU",
               model: "ModelScope Text-To-Video",
+              aspectRatio,
+              durationSeconds,
+              jobId,
+              seed: effectiveSeed,
             },
           };
         }
-        // Otherwise fall through to commercial providers if configured
       }
     }
 
-    // If Replicate is configured, invoke video prediction
-    if (replicateToken && !replicateToken.includes("your-replicate-token")) {
+    // If Replicate is configured and selected/allowed, invoke video prediction
+    if (isReplicateConfigured && (provider === "replicate" || provider === "auto")) {
       try {
         const startRes = await fetch(
           "https://api.replicate.com/v1/models/minimax/video-01/predictions",

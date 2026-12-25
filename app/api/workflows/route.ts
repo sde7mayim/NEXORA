@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { WorkflowEngine } from "@/lib/workflows/workflow-engine";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { EntitlementEngine } from "@/lib/entitlements/engine";
+import { PlanTier } from "@/lib/entitlements/types";
 
 export async function GET(req: NextRequest) {
   try {
@@ -31,6 +33,22 @@ export async function POST(req: NextRequest) {
 
     if (!name || !steps) {
       return NextResponse.json({ error: "Missing required fields: name and steps." }, { status: 400 });
+    }
+
+    const planConfig = EntitlementEngine.getPlanConfig(auth.planTier as PlanTier);
+    if (!planConfig.agentEnabled) {
+      return NextResponse.json(
+        { error: `Agent workflows are disabled for your '${planConfig.displayName}' subscription.` },
+        { status: 403 }
+      );
+    }
+    if (Array.isArray(steps) && steps.length > planConfig.maxWorkflowSteps) {
+      return NextResponse.json(
+        {
+          error: `Workflow step count (${steps.length}) exceeds your '${planConfig.displayName}' limit of ${planConfig.maxWorkflowSteps} steps.`,
+        },
+        { status: 403 }
+      );
     }
 
     const workflow = WorkflowEngine.saveWorkflow({

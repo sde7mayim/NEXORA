@@ -8,7 +8,7 @@ import {
   Music,
   Disc3,
   Mic,
-  FileAudio,
+  Video,
   X,
   ChevronDown,
   Check,
@@ -60,6 +60,10 @@ export function CreativeComposerDrawer({
   const [voiceName, setVoiceName] = useState<"nova" | "alloy" | "echo" | "shimmer">("nova");
   const [voiceSpeed, setVoiceSpeed] = useState(1.0);
 
+  // Video options
+  const [videoAspectRatio, setVideoAspectRatio] = useState<ImageAspectRatio>("16:9");
+  const [videoDuration, setVideoDuration] = useState<number>(5);
+
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -90,6 +94,9 @@ export function CreativeComposerDrawer({
         break;
       case "voice":
         options = { voiceName, speed: voiceSpeed };
+        break;
+      case "video":
+        options = { aspectRatio: videoAspectRatio, durationSeconds: videoDuration };
         break;
       case "transcription":
         options = {};
@@ -141,6 +148,7 @@ export function CreativeComposerDrawer({
           { id: "edited-image", label: "Edit Image", icon: Edit3, color: "text-pink-400 bg-pink-500/10 border-pink-500/30" },
           { id: "lyrics", label: "Write Lyrics", icon: Disc3, color: "text-emerald-400 bg-emerald-500/10 border-emerald-500/30" },
           { id: "music", label: "Generate Music", icon: Music, color: "text-indigo-400 bg-indigo-500/10 border-indigo-500/30" },
+          { id: "video", label: "Generate Video", icon: Video, color: "text-amber-400 bg-amber-500/10 border-amber-500/30" },
           { id: "voice", label: "Voice / TTS", icon: Mic, color: "text-cyan-400 bg-cyan-500/10 border-cyan-500/30" },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -351,6 +359,46 @@ export function CreativeComposerDrawer({
               >
                 {isInstrumental ? "✓ Instrumental Only" : "Vocal Accompaniment"}
               </button>
+            </div>
+          </div>
+        )}
+
+        {activeTab === "video" && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="space-y-1">
+              <label className="text-[11px] text-zinc-400 uppercase font-bold tracking-wider">
+                Aspect Ratio
+              </label>
+              <div className="flex items-center gap-1.5">
+                {(["16:9", "9:16", "1:1"] as ImageAspectRatio[]).map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    onClick={() => setVideoAspectRatio(ratio)}
+                    className={`flex-1 py-1 rounded-lg border text-xs font-medium transition-all ${
+                      videoAspectRatio === ratio
+                        ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                        : "bg-white/5 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {ratio}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-zinc-400 uppercase font-bold tracking-wider">
+                Duration
+              </label>
+              <select
+                value={videoDuration}
+                onChange={(e) => setVideoDuration(Number(e.target.value))}
+                className="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-1 text-xs text-white"
+              >
+                <option value={5}>5 seconds</option>
+                <option value={8}>8 seconds</option>
+              </select>
             </div>
           </div>
         )}

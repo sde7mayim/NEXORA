@@ -9,6 +9,8 @@
  * - Robust error handling without fake images
  */
 
+import fs from "fs";
+import { randomInt, randomUUID } from "crypto";
 import {
   CreativeArtifact,
   CreativeArtifactStatus,
@@ -25,7 +27,10 @@ export interface GenerateImageOptions {
   aspectRatio?: ImageAspectRatio;
   style?: ImageStylePreset;
   seed?: number;
+  enhancePrompt?: boolean;
   provider?: ImageProviderType | "fail" | "capacity-fail";
+  requestedModel?: string;
+  allowFallback?: boolean;
   quality?: "standard" | "hd";
   userId?: string;
   returnPersistentUrl?: boolean;
@@ -37,6 +42,10 @@ export interface EditImageOptions {
   operation?: "remove-bg" | "replace-bg" | "colorize" | "stylize" | "restore" | "custom";
   targetBackground?: string;
   aspectRatio?: ImageAspectRatio;
+  provider?: ImageProviderType;
+  parentArtifactId?: string;
+  version?: number;
+  previousHistory?: NonNullable<CreativeImageMetadata["editHistory"]>;
   userId?: string;
 }
 
@@ -48,6 +57,8 @@ export interface GenerateVariationOptions {
   seed?: number;
   variationInstruction?: string;
   provider?: ImageProviderType;
+  userId?: string;
+  returnPersistentUrl?: boolean;
 }
 
 export class ImageCreativeService {
@@ -178,18 +189,25 @@ export class ImageCreativeService {
       prompt,
       aspectRatio = "1:1",
       style = "cinematic",
-      seed = Math.floor(Math.random() * 10000000),
+      seed = randomInt(1, 2147483647),
+      enhancePrompt = false,
       provider = "auto",
+      requestedModel,
+      allowFallback,
       quality = "standard",
     } = options;
 
     const dimensions = ImageProviderAdapter.resolveDimensions(aspectRatio, quality);
-    const { optimizedPrompt, style: resolvedStyle } = this.optimizePrompt(prompt, style);
+    const verbatimPrompt = prompt.trim();
+    const jobId = randomUUID();
+    const { optimizedPrompt, style: resolvedStyle } = enhancePrompt
+      ? this.optimizePrompt(verbatimPrompt, style)
+      : { optimizedPrompt: verbatimPrompt, style };
 
     // Handle explicit test failure flags
     if ((provider as string) === "fail" || (provider as string) === "capacity-fail") {
       return {
-        id: `art_img_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: `art_img_${Date.now()}_${randomUUID().slice(0, 8)}`,
         type: "image",
         title: this.truncateTitle(prompt),
         subtitle: `${resolvedStyle.toUpperCase()} • ${aspectRatio} • Provider Capacity Limit`,
@@ -199,25 +217,28 @@ export class ImageCreativeService {
         errorMessage: "Nexora Image Studio — Provider capacity limit reached or API credits exhausted. Please retry shortly or check API keys in .env.local.",
         createdAt: new Date().toISOString(),
         imageMetadata: {
-          prompt,
+          prompt: verbatimPrompt,
           revisedPrompt: optimizedPrompt,
           aspectRatio,
           style: resolvedStyle,
           resolution: `${dimensions.width}x${dimensions.height}`,
           provider: "Capacity Limit Reached",
           seed,
+          jobId,
         },
       };
     }
 
     try {
       const result = await ImageProviderAdapter.generate({
-        prompt,
+        prompt: verbatimPrompt,
         enhancedPrompt: optimizedPrompt,
         aspectRatio,
         style: resolvedStyle,
         seed,
         provider: provider as ImageProviderType,
+        requestedModel,
+        allowFallback,
         quality,
       });
 
@@ -225,14 +246,14 @@ export class ImageCreativeService {
         ? `${result.provider} (Fallback) • ${result.model}`
         : `${result.provider} • ${result.model}`;
 
-      const artifactId = `art_img_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const artifactId = `art_img_${Date.now()}_${randomUUID().slice(0, 8)}`;
       let persistentMediaUrl = result.mediaUrl;
-      if (result.mediaUrl) {
+      if (result.mediaUrl && options.userId) {
         try {
           persistentMediaUrl =
             (await MediaStorageService.persistArtifactMedia({
               id: artifactId,
-              userId: options.userId || "usr_alex",
+              userId: options.userId,
               mediaUrl: result.mediaUrl,
               type: "image",
               mimeType: result.mediaUrl.startsWith("data:image/webp")
@@ -259,15 +280,16 @@ export class ImageCreativeService {
         status: "ready",
         createdAt: new Date().toISOString(),
         imageMetadata: {
-          prompt,
-          revisedPrompt: result.revisedPrompt || optimizedPrompt,
+          prompt: verbatimPrompt,
+          revisedPrompt: result.revisedPrompt || verbatimPrompt,
           aspectRatio,
           style: resolvedStyle,
           resolution: `${result.width}x${result.height}`,
           provider: providerBadge,
           model: result.model,
           format: result.format,
-          seed,
+          seed: result.seed ?? seed,
+          jobId: result.jobId || jobId,
           quality,
         },
       };
@@ -466,6 +488,8 @@ export class ImageCreativeService {
       seed = Math.floor(Math.random() * 10000000),
       variationInstruction,
       provider = "auto",
+      userId,
+      returnPersistentUrl,
     } = options;
 
     const variationPrompt = variationInstruction
@@ -478,6 +502,8 @@ export class ImageCreativeService {
       style,
       seed,
       provider,
+      userId,
+      returnPersistentUrl,
     });
 
     if (artifact.imageMetadata) {
@@ -490,163 +516,167 @@ export class ImageCreativeService {
   }
 
   /**
-   * Edits an uploaded or referenced image based on natural language instructions.
+   * Edits an uploaded or previously generated image through an editing-capable upstream provider.
+   * Preserves original image reference and maintains conversational edit version history.
+   * Never generates fake SVG borders, overlays, or Nexora watermarks.
    */
   static async editImage(options: EditImageOptions): Promise<CreativeArtifact> {
     const {
       originalImageUrl,
       instruction,
-      operation = "remove-bg",
+      operation = "custom",
       targetBackground,
       aspectRatio = "1:1",
+      provider = "auto",
+      parentArtifactId,
+      version,
+      previousHistory = [],
     } = options;
 
     const dimensions = ImageProviderAdapter.resolveDimensions(aspectRatio);
-    const providerUsed = "Nexora Visual Studio Engine";
-
-    const editedMediaUrl = await this.renderProcessedImage({
-      originalImageUrl,
-      instruction,
-      operation,
-      targetBackground,
-      width: dimensions.width,
-      height: dimensions.height,
-    });
-
-    return {
-      id: `art_edit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      type: "edited-image",
-      title: `Edited: ${this.truncateTitle(instruction)}`,
-      subtitle: `${this.formatOperationLabel(operation)} • ${aspectRatio} • ${dimensions.width}x${dimensions.height}`,
-      mediaUrl: editedMediaUrl,
-      thumbnailUrl: editedMediaUrl,
-      status: "ready",
-      createdAt: new Date().toISOString(),
-      imageMetadata: {
-        prompt: instruction,
-        aspectRatio,
-        provider: providerUsed,
-        resolution: `${dimensions.width}x${dimensions.height}`,
-        originalImagePreviewUrl: originalImageUrl,
-        editInstruction: instruction,
-        editOperation: operation,
-      },
-    };
-  }
-
-  /**
-   * Produces a real edited image via compositing, SVG filter pipelines, and scenic overlays.
-   */
-  private static async renderProcessedImage(params: {
-    originalImageUrl: string;
-    instruction: string;
-    operation: string;
-    targetBackground?: string;
-    width: number;
-    height: number;
-  }): Promise<string> {
-    const { originalImageUrl, instruction, operation, targetBackground, width, height } = params;
-
-    const bgGradients: Record<string, string> = {
-      beach: "linear-gradient(180deg, #38bdf8 0%, #fde047 70%, #d97706 100%)",
-      cyberpunk: "linear-gradient(135deg, #09090b 0%, #701a75 50%, #0284c7 100%)",
-      sunset: "linear-gradient(180deg, #f43f5e 0%, #fb923c 40%, #fbbf24 100%)",
-      studio: "radial-gradient(circle, #3f3f46 0%, #18181b 100%)",
-      office: "linear-gradient(180deg, #cbd5e1 0%, #94a3b8 100%)",
-      nature: "linear-gradient(180deg, #6ee7b7 0%, #059669 100%)",
-      mountain: "linear-gradient(180deg, #38bdf8 0%, #64748b 60%, #1e293b 100%)",
-      solidWhite: "#ffffff",
-      transparent: "none",
-    };
-
-    let selectedBg = bgGradients.studio;
-    if (operation === "remove-bg") {
-      selectedBg = "none";
-    } else if (targetBackground) {
-      const lower = targetBackground.toLowerCase();
-      if (lower.includes("beach")) selectedBg = bgGradients.beach;
-      else if (lower.includes("sunset") || lower.includes("dusk")) selectedBg = bgGradients.sunset;
-      else if (lower.includes("cyberpunk") || lower.includes("neon")) selectedBg = bgGradients.cyberpunk;
-      else if (lower.includes("nature") || lower.includes("forest")) selectedBg = bgGradients.nature;
-      else if (lower.includes("mountain")) selectedBg = bgGradients.mountain;
-      else if (lower.includes("white")) selectedBg = bgGradients.solidWhite;
-      else if (lower.includes("office")) selectedBg = bgGradients.office;
-    }
-
-    let filterDefs = "";
-    let filterStyle = "";
-
-    if (operation === "colorize") {
-      filterDefs = `
-        <filter id="colorizeFilter">
-          <feColorMatrix type="matrix" values="1.2 0 0 0 0  0 1.1 0 0 0  0 0 1.4 0 0  0 0 0 1 0" />
-        </filter>`;
-      filterStyle = 'filter="url(#colorizeFilter)"';
-    } else if (operation === "stylize") {
-      filterDefs = `
-        <filter id="artisticFilter">
-          <feColorMatrix type="saturate" values="1.6" />
-          <feComponentTransfer>
-            <feFuncR type="linear" slope="1.1" />
-            <feFuncG type="linear" slope="1.1" />
-            <feFuncB type="linear" slope="1.1" />
-          </feComponentTransfer>
-        </filter>`;
-      filterStyle = 'filter="url(#artisticFilter)"';
-    } else if (operation === "restore") {
-      filterDefs = `
-        <filter id="restoreFilter">
-          <feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0" preserveAlpha="true" />
-          <feColorMatrix type="saturate" values="1.15" />
-        </filter>`;
-      filterStyle = 'filter="url(#restoreFilter)"';
-    }
+    const effectiveInstruction =
+      operation === "replace-bg" && targetBackground && !instruction.toLowerCase().includes(targetBackground.toLowerCase())
+        ? `${instruction.trim()} (target background: ${targetBackground.trim()})`
+        : instruction.trim();
 
     const rawUrl = String(originalImageUrl || "").trim();
-    const isAllowedImageScheme =
-      rawUrl.startsWith("https://") ||
-      rawUrl.startsWith("http://") ||
-      rawUrl.startsWith("data:image/") ||
-      rawUrl.startsWith("/api/media/");
-    if (!isAllowedImageScheme) {
-      throw new Error("Invalid original image URL scheme.");
+    if (!rawUrl) {
+      return {
+        id: `art_edit_${Date.now()}_${randomUUID().slice(0, 8)}`,
+        type: "edited-image",
+        title: "Edit Image",
+        subtitle: "Source image required",
+        status: "failed",
+        errorCategory: "invalid_provider_request",
+        errorMessage: "Original image is required for editing.",
+        createdAt: new Date().toISOString(),
+      };
     }
-    const safeImageHref = rawUrl
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
 
-    const svgContent = `
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
-        <defs>
-          ${filterDefs}
-        </defs>
-        ${operation === "remove-bg"
-        ? `
-          <pattern id="checkers" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse">
-            <rect width="10" height="10" fill="#27272a" />
-            <rect x="10" width="10" height="10" fill="#18181b" />
-            <rect y="10" width="10" height="10" fill="#18181b" />
-            <rect x="10" y="10" width="10" height="10" fill="#27272a" />
-          </pattern>
-          <rect width="100%" height="100%" fill="url(#checkers)" />
-        `
-        : `<rect width="100%" height="100%" fill="${selectedBg}" />`
+    // Resolve binary source image safely with ownership enforcement for /api/media/ paths
+    let sourceBytes: Buffer;
+    let sourceMimeType = "image/png";
+
+    try {
+      const dataMatch = rawUrl.match(/^data:(image\/[a-z0-9+.-]+);base64,(.+)$/i);
+      if (dataMatch) {
+        sourceMimeType = dataMatch[1].toLowerCase();
+        sourceBytes = Buffer.from(dataMatch[2], "base64");
+      } else if (rawUrl.startsWith("/api/media/")) {
+        const mediaId = rawUrl.slice("/api/media/".length).split("?")[0];
+        const lookup = MediaStorageService.getMedia(mediaId, options.userId || null);
+        if (lookup.status !== "found" || !lookup.filePath) {
+          throw new Error(
+            lookup.status === "forbidden"
+              ? "Unauthorized access to source image."
+              : "Source image artifact not found."
+          );
+        }
+        sourceBytes = fs.readFileSync(lookup.filePath);
+        sourceMimeType = lookup.mimeType || "image/png";
+      } else {
+        throw new Error(
+          "Source image must be a valid image data URI or owned /api/media/ artifact."
+        );
       }
-        <g ${filterStyle}>
-          <image href="${safeImageHref}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" opacity="0.96" />
-        </g>
-        <g opacity="0.7" transform="translate(20, ${height - 35})">
-          <rect width="220" height="24" rx="6" fill="#09090b" opacity="0.85" />
-          <text x="10" y="16" font-family="system-ui, sans-serif" font-size="11" fill="#38bdf8" font-weight="600">
-            NEXORA • ${this.formatOperationLabel(operation).toUpperCase()}
-          </text>
-        </g>
-      </svg>
-    `.trim();
 
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgContent)}`;
+      const result = await ImageProviderAdapter.editImage({
+        sourceBytes,
+        sourceMimeType,
+        instruction: effectiveInstruction,
+        aspectRatio,
+        provider,
+      });
+
+      const artifactId = `art_edit_${Date.now()}_${randomUUID().slice(0, 8)}`;
+      const createdAt = new Date().toISOString();
+      const nextVersion = version ?? previousHistory.length + 1;
+
+      let persistentMediaUrl = result.mediaUrl;
+      if (options.userId && result.mediaUrl) {
+        try {
+          persistentMediaUrl =
+            (await MediaStorageService.persistArtifactMedia({
+              id: artifactId,
+              userId: options.userId,
+              mediaUrl: result.mediaUrl,
+              type: "image",
+              mimeType: result.format || "image/png",
+            })) || result.mediaUrl;
+        } catch (persistErr) {
+          console.warn("[ImageCreativeService] Local edit persistence warning:", persistErr);
+        }
+      }
+
+      const nextHistory = [
+        ...previousHistory,
+        {
+          version: nextVersion,
+          artifactId,
+          instruction: effectiveInstruction,
+          mediaUrl: result.mediaUrl,
+          createdAt,
+        },
+      ];
+
+      return {
+        id: artifactId,
+        type: "edited-image",
+        title: `Edited (v${nextVersion}): ${this.truncateTitle(instruction)}`,
+        subtitle: `${this.formatOperationLabel(operation)} • ${result.provider} • ${result.width}x${result.height}`,
+        mediaUrl: result.mediaUrl,
+        persistentUrl: persistentMediaUrl,
+        thumbnailUrl: result.mediaUrl,
+        status: "ready",
+        createdAt,
+        imageMetadata: {
+          prompt: effectiveInstruction,
+          aspectRatio,
+          provider: `${result.provider} • ${result.model}`,
+          model: result.model,
+          format: result.format,
+          resolution: `${result.width}x${result.height}`,
+          jobId: result.jobId,
+          originalImagePreviewUrl: originalImageUrl,
+          parentArtifactId,
+          version: nextVersion,
+          editHistory: nextHistory,
+          editInstruction: effectiveInstruction,
+          editOperation: operation,
+        },
+      };
+    } catch (err: any) {
+      const msg = err?.message || "Image editing unavailable.";
+      const cat: CreativeErrorCategory = err?.category || "unknown";
+      const isUnsupported =
+        cat === "missing_api_key" ||
+        cat === "unsupported_model" ||
+        /not configured|does not support native in-place image editing/i.test(msg);
+
+      return {
+        id: `art_edit_${Date.now()}_${randomUUID().slice(0, 8)}`,
+        type: "edited-image",
+        title: `Edit Failed: ${this.truncateTitle(instruction)}`,
+        subtitle: isUnsupported ? "Editing Not Supported / Unconfigured" : "Image Edit Failed",
+        mediaUrl: undefined,
+        status: isUnsupported ? "unsupported" : cat === "rate_limited" ? "rate_limited" : "failed",
+        errorCategory: isUnsupported ? cat : "provider_unavailable",
+        errorMessage: msg,
+        createdAt: new Date().toISOString(),
+        imageMetadata: {
+          prompt: effectiveInstruction,
+          aspectRatio,
+          provider: "None",
+          resolution: `${dimensions.width}x${dimensions.height}`,
+          originalImagePreviewUrl: originalImageUrl,
+          parentArtifactId,
+          version: version ?? previousHistory.length + 1,
+          editHistory: previousHistory,
+          editInstruction: effectiveInstruction,
+          editOperation: operation,
+        },
+      };
+    }
   }
 
   /**

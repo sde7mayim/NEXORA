@@ -12,6 +12,7 @@
  * - Safe credential isolation: HF_TOKEN remains strictly server-side
  */
 
+import { randomInt, randomUUID } from "crypto";
 import { CreativeErrorCategory } from "./creative-types";
 import { ZeroGpuGradioClient } from "./hf-gradio-client";
 
@@ -28,6 +29,8 @@ export interface VideoGenerationResult {
   model: string;
   durationSeconds: number;
   format: string;
+  jobId: string;
+  seed: number;
 }
 
 export class HuggingFaceVideoAdapter {
@@ -64,7 +67,8 @@ export class HuggingFaceVideoAdapter {
 
     const cleanPrompt = params.prompt.trim();
     // ModelScope Gradio interface enforces max seed 1000000
-    const seed = Math.min(999999, Math.max(0, params.seed ?? Math.floor(Math.random() * 999999)));
+    const seed = Math.min(999999, Math.max(0, params.seed ?? randomInt(1, 999999)));
+    const jobId = randomUUID();
     const durationSeconds = params.durationSeconds || 5;
 
     // Map duration to frames (ModelScope: 16 to 32 frames recommended for fast zero-budget generation)
@@ -111,6 +115,8 @@ export class HuggingFaceVideoAdapter {
         model: "ModelScope Text-To-Video",
         durationSeconds,
         format: "video/mp4",
+        jobId,
+        seed,
       };
     } catch (err: any) {
       console.error("[HuggingFaceVideoAdapter] Video generation error:", err?.message || err);

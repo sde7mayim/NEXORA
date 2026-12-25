@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
         { status: 403 }
       );
     }
-    const config = SsoService.getConfig(orgId);
+    const config = await SsoService.getConfig(orgId);
     return NextResponse.json({ config: config ?? null });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
 
     if (body.action === "test_assertion") {
-      const result = SsoService.validateInboundAssertion(orgId, {
+      const result = await SsoService.validateInboundAssertion(orgId, {
         issuer: body.issuer,
         audience: body.audience,
         email: body.email,
@@ -76,7 +76,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    SsoService.saveConfig({
+    await SsoService.saveConfig({
       orgId,
       protocol,
       idpIssuer,
@@ -84,10 +84,11 @@ export async function POST(req: NextRequest) {
       certificatePem,
       clientId,
       clientSecret,
+      actorId: auth.userId,
     });
 
     if (verifyNow) {
-      SsoService.verifyConfiguration(orgId);
+      await SsoService.verifyConfiguration(orgId, auth.userId);
       AuditLogger.log({
         orgId,
         actorId: auth.userId,
@@ -99,7 +100,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const finalConfig = SsoService.getConfig(orgId);
+    const finalConfig = await SsoService.getConfig(orgId);
     return NextResponse.json({ config: finalConfig ?? null });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });

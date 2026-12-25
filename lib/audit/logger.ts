@@ -13,7 +13,10 @@ export type AuditAction =
   | "workflow.approved"
   | "workflow.executed"
   | "sso.configured"
-  | "sso.verified";
+  | "sso.verified"
+  | "model.updated"
+  | "plan.updated"
+  | "circuit.reset";
 
 export interface AuditRecord {
   id: string;

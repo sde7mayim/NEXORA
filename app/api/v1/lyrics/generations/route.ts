@@ -2,10 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateApiRequest, recordRequestUsage } from "@/lib/api-keys/auth-middleware";
 import { LyricsCreativeService } from "@/lib/ai/creative/lyrics-service";
+import { ModelRegistry } from "@/lib/ai/model-registry";
+import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { EntitlementEngine } from "@/lib/entitlements/engine";
 
 const LyricsGenerationSchema = z.object({
   prompt: z.string().min(1, "prompt or theme is required").optional(),
   theme: z.string().min(1).optional(),
+  model: z.string().optional(),
   language: z.string().optional().default("English"),
   genre: z.string().optional().default("Pop / Modern Melody"),
   mood: z.string().optional().default("Inspiring"),
@@ -22,6 +26,7 @@ export async function POST(req: NextRequest) {
 
   const { context } = auth;
   const endpoint = "/api/v1/lyrics/generations";
+  let reservationId: string | null = null;
 
   try {
     let rawBody: any;
@@ -51,8 +56,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { prompt, theme, language, genre, mood, vocalStyle, songLength } = parseResult.data;
-    const resolvedTheme = prompt || theme;
+    const { prompt, theme, model, language, genre, mood, vocalStyle, songLength } = parseResult.data;
+    const resolvedTheme = (prompt || theme || "").trim();
     if (!resolvedTheme) {
       recordRequestUsage(context, endpoint, 400, 0);
       return NextResponse.json(
@@ -65,7 +70,7 @@ export async function POST(req: NextRequest) {
     if (context.environment === "test") {
       recordRequestUsage(context, endpoint, 200, 0, {
         provider: "nexora-sandbox",
-        model: "lyrics-v1-sandbox",
+        model: model || "lyrics-v1-sandbox",
       });
 
       return NextResponse.json(
@@ -81,6 +86,7 @@ export async function POST(req: NextRequest) {
             endpoint,
             parameters: {
               prompt: resolvedTheme,
+              model: model || "nexora-lyrics",
               language,
               genre,
               mood,
@@ -106,7 +112,53 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Live generation using genuine configured upstream text provider
+    // 4. Resolve canonical plan & validate registry model selection (no silent substitution)
+    const ownerAuth = await resolveServerAuth(req, { requireAuth: false });
+    const resolvedPlan =
+      ownerAuth.isAuthenticated && ownerAuth.userId === context.userId
+        ? ownerAuth.planTier
+        : "free";
+
+    let selection: ReturnType<typeof ModelRegistry.resolveCreativeSelection>;
+    try {
+      selection = ModelRegistry.resolveCreativeSelection("lyrics", model, resolvedPlan);
+    } catch (modelErr: any) {
+      const status = modelErr?.status || 400;
+      const code = modelErr?.code || "UNSUPPORTED_MODEL";
+      recordRequestUsage(context, endpoint, status, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: modelErr?.message || "Invalid or restricted lyrics model selection.",
+            type: status === 403 ? "permission_error" : "invalid_request_error",
+            code,
+          },
+        },
+        { status, headers: auth.headers }
+      );
+    }
+
+    // 5. Enforce monthly lyrics quota atomically
+    try {
+      reservationId = await EntitlementEngine.reserveQuota(context.userId, "creative", {
+        planTier: resolvedPlan,
+        creativeType: "lyrics",
+      });
+    } catch (quotaErr: any) {
+      recordRequestUsage(context, endpoint, 429, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: quotaErr?.message || "Monthly lyrics generation quota exceeded.",
+            type: "rate_limit_error",
+            code: "quota_exceeded",
+          },
+        },
+        { status: 429, headers: auth.headers }
+      );
+    }
+
+    // 6. Live generation using genuine configured upstream text provider
     const artifact = await LyricsCreativeService.generateLyricsWithLLM({
       theme: resolvedTheme,
       language,
@@ -114,7 +166,14 @@ export async function POST(req: NextRequest) {
       mood,
       vocalStyle,
       songLength,
+      modelSelectionId: selection.canonicalModelId,
+      userPlanId: resolvedPlan,
+      userId: context.userId,
+      orgId: ownerAuth.orgId,
     });
+
+    await EntitlementEngine.reconcileReservation(reservationId);
+    reservationId = null;
 
     const lyricsMeta = artifact.lyricsMetadata;
     const durationMs = Date.now() - context.startTime;
@@ -124,7 +183,7 @@ export async function POST(req: NextRequest) {
     // Record usage (1 creative lyrics generation unit)
     recordRequestUsage(context, endpoint, 200, 1, {
       provider: "nexora-creative",
-      model: "lyrics-v1",
+      model: selection.canonicalModelId,
     });
 
     return NextResponse.json(
@@ -132,6 +191,7 @@ export async function POST(req: NextRequest) {
         id: artifact.id,
         object: "lyrics.generation",
         created: Math.floor(Date.now() / 1000),
+        model: selection.canonicalModelId,
         status: artifact.status,
         title: artifact.title,
         subtitle: artifact.subtitle,
@@ -163,8 +223,14 @@ export async function POST(req: NextRequest) {
       }
     );
   } catch (err: any) {
+    if (reservationId) {
+      await EntitlementEngine.releaseReservation(reservationId).catch(() => {});
+    }
     const errorMsg = err?.message || "Failed to generate lyrics.";
-    const isUnconfigured = errorMsg.includes("not configured") || errorMsg.includes("API key");
+    const isUnconfigured =
+      errorMsg.includes("not configured") ||
+      errorMsg.includes("API key") ||
+      errorMsg.includes("PROVIDER_NOT_CONFIGURED");
     const status = isUnconfigured ? 503 : 500;
     const errorCode = isUnconfigured ? "NOT_CONFIGURED" : "generation_failed";
 

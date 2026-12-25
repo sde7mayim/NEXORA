@@ -74,9 +74,19 @@ export interface CreativeImageMetadata {
   model?: string;
   format?: string;
   seed?: number;
+  jobId?: string;
   quality?: "standard" | "hd";
   isVariation?: boolean;
   sourceArtifactId?: string;
+  parentArtifactId?: string;
+  version?: number;
+  editHistory?: Array<{
+    version: number;
+    artifactId: string;
+    instruction: string;
+    mediaUrl: string;
+    createdAt: string;
+  }>;
   variations?: string[];
   originalImagePreviewUrl?: string; // For edited images
   editInstruction?: string;          // For edited images
@@ -119,8 +129,9 @@ export interface CreativeMusicMetadata {
   durationSeconds: number;
   tempoBpm: number;
   isInstrumental: boolean;
-  format: "audio/wav" | "audio/mp3";
+  format: "audio/wav" | "audio/mp3" | "audio/mpeg" | "audio/aac";
   provider: string;
+  model?: string;
   waveformSamples?: number[];
   lyricsPreservationNote?: string;
 }
@@ -159,6 +170,8 @@ export interface CreativeVideoMetadata {
   model?: string;
   format?: string;
   fps?: number;
+  jobId?: string;
+  seed?: number;
 }
 
 export interface CreativeArtifact {

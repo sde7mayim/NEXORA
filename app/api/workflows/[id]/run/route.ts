@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { WorkflowEngine } from "@/lib/workflows/workflow-engine";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { EntitlementEngine } from "@/lib/entitlements/engine";
+import { PlanTier } from "@/lib/entitlements/types";
 
 export async function POST(
   req: NextRequest,
@@ -12,7 +14,25 @@ export async function POST(
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const planConfig = EntitlementEngine.getPlanConfig(auth.planTier as PlanTier);
+    if (!planConfig.agentEnabled) {
+      return NextResponse.json(
+        { error: `Agent workflows are disabled for your '${planConfig.displayName}' subscription.` },
+        { status: 403 }
+      );
+    }
+
     const workflowId = params.id;
+    const wf = WorkflowEngine.getWorkflow(workflowId);
+    if (wf && wf.steps.length > planConfig.maxWorkflowSteps) {
+      return NextResponse.json(
+        {
+          error: `Workflow exceeds your '${planConfig.displayName}' step limit (${planConfig.maxWorkflowSteps} steps).`,
+        },
+        { status: 403 }
+      );
+    }
+
     const body = await req.json().catch(() => ({}));
     const { input = {} } = body;
 

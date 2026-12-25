@@ -22,6 +22,9 @@ export interface GenerateMusicOptions {
   durationSeconds?: number;
   provider?: "auto" | "huggingface" | "synthesizer" | "suno" | "udio" | "replicate" | "elevenlabs" | "none";
   userId?: string;
+  userPlanId?: "free" | "pro" | "family" | "enterprise";
+  orgId?: string;
+  useLiveLLM?: boolean;
   returnPersistentUrl?: boolean;
 }
 
@@ -64,6 +67,10 @@ export class MusicCreativeService {
           genre,
           mood,
           vocalStyle: vocalStyle === "Instrumental" ? "Duet" : vocalStyle,
+          useLiveLLM: options.useLiveLLM,
+          userPlanId: options.userPlanId,
+          userId: options.userId,
+          orgId: options.orgId,
         });
 
         if (lyricsArtifact.lyricsMetadata) {
@@ -98,7 +105,9 @@ export class MusicCreativeService {
     }
 
     let mediaUrl = "";
-    let providerUsed = "Nexora Studio High-Fidelity Synthesizer";
+    let providerUsed = "Nexora Music Studio";
+    let modelUsed: string | undefined = undefined;
+    let audioFormat: CreativeMusicMetadata["format"] = "audio/wav";
     let status: CreativeArtifactStatus = "ready";
     let errorMessage: string | undefined = undefined;
 
@@ -123,6 +132,8 @@ export class MusicCreativeService {
 
       mediaUrl = genResult.audioUrl;
       providerUsed = genResult.provider;
+      modelUsed = genResult.model;
+      audioFormat = genResult.format;
     } catch (err: any) {
       console.error("[MusicCreativeService] Audio generation failed:", err);
       const errMsg = err?.message || "Music generation failed. Configured provider unavailable.";
@@ -151,8 +162,9 @@ export class MusicCreativeService {
       durationSeconds,
       tempoBpm,
       isInstrumental: isActuallyInstrumental,
-      format: "audio/wav",
+      format: audioFormat,
       provider: providerUsed,
+      model: modelUsed,
       waveformSamples: this.generateWaveformSamples(40),
       lyricsPreservationNote: fullExactLyrics
         ? (providerUsed.includes("Synthesizer")
@@ -165,19 +177,19 @@ export class MusicCreativeService {
 
     const artifactId = `art_mus_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     let persistentMediaUrl = mediaUrl;
-    if (mediaUrl) {
+    if (mediaUrl && options.userId) {
       try {
         persistentMediaUrl =
           (await MediaStorageService.persistArtifactMedia({
             id: artifactId,
-            userId: options.userId || "usr_alex",
+            userId: options.userId,
             mediaUrl,
             type: "music",
             mimeType: mediaUrl.startsWith("data:audio/aac")
               ? "audio/aac"
               : mediaUrl.startsWith("data:audio/mp3") || mediaUrl.startsWith("data:audio/mpeg")
-              ? "audio/mpeg"
-              : "audio/wav",
+                ? "audio/mpeg"
+                : "audio/wav",
           })) || mediaUrl;
       } catch (persistErr) {
         console.warn("[MusicCreativeService] Local persistent media storage warning:", persistErr);

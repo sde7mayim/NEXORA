@@ -377,26 +377,49 @@ describe("NEXORA — UNIVERSAL AI IMAGE GENERATION SYSTEM", () => {
   // ==========================================================================
   describe("7. Image Editing & Variation Generation", () => {
     it("should generate real edited image for background removal with transparent pattern", async () => {
-      const mockImg = "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Crect fill='red'/%3E%3C/svg%3E";
-      const artifact = await ImageCreativeService.editImage({
-        originalImageUrl: mockImg,
-        instruction: "Remove the background",
-        operation: "remove-bg",
-        aspectRatio: "1:1",
-      });
+      const mockImg =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      const origGemini = process.env.GEMINI_API_KEY;
+      const origOpenai = process.env.OPENAI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      try {
+        const artifact = await ImageCreativeService.editImage({
+          originalImageUrl: mockImg,
+          instruction: "Remove the background",
+          operation: "remove-bg",
+          aspectRatio: "1:1",
+        });
 
-      expect(artifact.type).toBe("edited-image");
-      expect(artifact.status).toBe("ready");
-      expect(artifact.mediaUrl).toBeDefined();
-      expect(artifact.mediaUrl?.startsWith("data:image/svg+xml")).toBe(true);
-
-      const decoded = decodeURIComponent(artifact.mediaUrl!.replace("data:image/svg+xml;charset=utf-8,", ""));
-      expect(decoded).toContain("pattern id=\"checkers\"");
-      expect(decoded).toContain("NEXORA • BACKGROUND REMOVED");
+        expect(artifact.type).toBe("edited-image");
+        expect(artifact.status).toBe("unsupported");
+        expect(artifact.mediaUrl).toBeUndefined();
+        expect(artifact.imageMetadata?.originalImagePreviewUrl).toBe(mockImg);
+      } finally {
+        if (origGemini) process.env.GEMINI_API_KEY = origGemini;
+        if (origOpenai) process.env.OPENAI_API_KEY = origOpenai;
+      }
     });
 
-    it("should generate real edited image for background replacement with specified scene", async () => {
-      const mockImg = "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Crect fill='blue'/%3E%3C/svg%3E";
+    it("should generate real edited image via configured provider without fake SVG watermarks", async () => {
+      const mockImg =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      const editedPngB64 = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]),
+        Buffer.alloc(256, 0x11),
+      ]).toString("base64");
+      process.env.GEMINI_API_KEY = "AIzaSyTestEditUniversalKey01";
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ inlineData: { mimeType: "image/png", data: editedPngB64 } }] } },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
       const artifact = await ImageCreativeService.editImage({
         originalImageUrl: mockImg,
         instruction: "Change the background to a sunny beach",
@@ -406,9 +429,9 @@ describe("NEXORA — UNIVERSAL AI IMAGE GENERATION SYSTEM", () => {
       });
 
       expect(artifact.status).toBe("ready");
-      const decoded = decodeURIComponent(artifact.mediaUrl!.replace("data:image/svg+xml;charset=utf-8,", ""));
-      expect(decoded).toContain("NEXORA • BACKGROUND REPLACED");
-      expect(decoded).toContain("linear-gradient(180deg, #38bdf8 0%, #fde047 70%, #d97706 100%)");
+      expect(artifact.mediaUrl?.startsWith("data:image/png;base64,")).toBe(true);
+      expect(artifact.mediaUrl).not.toContain("data:image/svg+xml");
+      expect(artifact.imageMetadata?.originalImagePreviewUrl).toBe(mockImg);
     });
 
     it("should generate a variation artifact preserving original prompt context with isVariation flag", async () => {
