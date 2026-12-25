@@ -1,4 +1,5 @@
-import { PLAN_CONFIGS, PlanTier } from "../entitlements/types";
+import { PlanTier } from "../entitlements/types";
+import { EntitlementEngine } from "../entitlements/engine";
 
 export type FileCategory =
   | "document"
@@ -46,7 +47,7 @@ export class UniversalFileParser {
    * Evaluates file size against user's plan entitlements.
    */
   static validateFileSize(sizeBytes: number, planTier: PlanTier): { valid: boolean; error?: string } {
-    const plan = PLAN_CONFIGS[planTier];
+    const plan = EntitlementEngine.getPlanConfig(planTier);
     const maxBytes = plan.maxFileSizeMB * 1024 * 1024;
 
     if (sizeBytes > maxBytes) {

@@ -8,6 +8,8 @@ import { VideoCreativeService } from "@/lib/ai/creative/video-service";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { PlanTier } from "@/lib/entitlements/types";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
+import { ModelRegistry } from "@/lib/ai/model-registry";
 
 const CreativeRequestSchema = z.object({
   type: z.enum(["image", "edited-image", "lyrics", "music", "voice", "transcription", "video"]),
@@ -25,6 +27,8 @@ export async function POST(req: NextRequest) {
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    await ensureFreshAdminConfig();
+
     const json = await req.json();
     const parsed = CreativeRequestSchema.safeParse(json);
     if (!parsed.success) {
@@ -36,6 +40,25 @@ export async function POST(req: NextRequest) {
     // Canonical identity and server-resolved entitlement (client payload values ignored)
     const userId = auth.userId;
     const planTier = auth.planTier;
+
+    if (
+      typeof options.model === "string" &&
+      (type === "image" || type === "edited-image" || type === "music" || type === "lyrics" || type === "video")
+    ) {
+      const modality = type === "edited-image" ? "image" : type;
+      try {
+        ModelRegistry.resolveCreativeSelection(modality, options.model, planTier as PlanTier);
+      } catch (modelErr: any) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: modelErr?.code || "UNSUPPORTED_MODEL",
+            error: modelErr?.message || "Selected creative model is unavailable.",
+          },
+          { status: modelErr?.status || 400 }
+        );
+      }
+    }
 
     // 1. Quota Check based on Creative Type
     let quotaType: "image" | "image-edit" | "lyrics" | "music" | "audio" | "video" = "image";
@@ -194,6 +217,12 @@ export async function POST(req: NextRequest) {
       );
     }
   } catch (err: any) {
+    if (isAdminConfigStorageError(err)) {
+      return NextResponse.json(
+        { success: false, code: err.code, error: err.message },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
   }
 }

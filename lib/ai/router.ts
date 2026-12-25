@@ -237,8 +237,20 @@ export class ModelRouter {
       requiresWebSearch?: boolean;
       requiresImageGeneration?: boolean;
     }
-  ): { valid: boolean; reason?: string } {
-    let capabilities = ModelRegistry.getExternalModel(selectionId)?.capabilities;
+  ): { valid: boolean; reason?: string; code?: string; status?: number } {
+    const effectiveExternal = ModelRegistry.getEffectiveModel(selectionId, {
+      includeDisabled: true,
+    });
+    if (effectiveExternal && effectiveExternal.status !== "active") {
+      return {
+        valid: false,
+        code: "MODEL_DISABLED",
+        status: 403,
+        reason: `[MODEL_DISABLED] Model '${effectiveExternal.displayName}' has been disabled by an administrator.`,
+      };
+    }
+
+    let capabilities = effectiveExternal?.capabilities;
 
     if (!capabilities) {
       let versionId = selectionId;

@@ -32,6 +32,12 @@ export default function AdminConsolePage() {
   const [providerStatuses, setProviderStatuses] = useState<Record<string, SafeProviderStatusSummary>>({});
   const [packages, setPackages] = useState<ModelReleasePackageManifest[]>([]);
   const [serverAuditLogs, setServerAuditLogs] = useState<any[]>([]);
+  const [configStorage, setConfigStorage] = useState<{
+    backend: string;
+    durable: boolean;
+    ready: boolean;
+    warning?: string;
+  } | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: "ok" | "err"; message: string } | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
 
@@ -45,7 +51,13 @@ export default function AdminConsolePage() {
         return;
       }
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        const body = await res.json().catch(() => ({}));
+        setConfigStorage({ backend: "supabase", durable: true, ready: false, warning: body?.error || `HTTP ${res.status}` });
+        setStatusBanner({
+          type: "err",
+          message: body?.detail ? `${body.error} (${body.detail})` : body?.error || `Failed to load admin configuration (HTTP ${res.status}).`,
+        });
+        return;
       }
       const data = await res.json();
       setAuthorized(true);
@@ -54,6 +66,7 @@ export default function AdminConsolePage() {
       if (data.plans) setPlans(data.plans);
       if (data.providerStatuses) setProviderStatuses(data.providerStatuses);
       if (Array.isArray(data.auditLogs)) setServerAuditLogs(data.auditLogs);
+      if (data.configStorage) setConfigStorage(data.configStorage);
     } catch (err: any) {
       setAuthError(err?.message || "Could not load server admin configuration.");
     }
@@ -79,8 +92,9 @@ export default function AdminConsolePage() {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || "Failed to update model status");
+      if (!res.ok) throw new Error(json?.detail ? `${json.error} (${json.detail})` : json?.error || "Failed to update model status");
       setModels((prev) => prev.map((m) => (m.id === model.id ? json.model : m)));
+      if (json.configStorage) setConfigStorage(json.configStorage);
       setStatusBanner({
         type: "ok",
         message: `Model '${model.displayName}' is now ${nextStatus}. Unrelated models unchanged.`,
@@ -112,8 +126,9 @@ export default function AdminConsolePage() {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || "Failed to save model configuration");
+      if (!res.ok) throw new Error(json?.detail ? `${json.error} (${json.detail})` : json?.error || "Failed to save model configuration");
       setModels((prev) => prev.map((m) => (m.id === model.id ? json.model : m)));
+      if (json.configStorage) setConfigStorage(json.configStorage);
       setStatusBanner({ type: "ok", message: `Saved independent config for '${model.displayName}'.` });
     } catch (err: any) {
       setStatusBanner({ type: "err", message: err?.message || "Save failed" });
@@ -151,8 +166,9 @@ export default function AdminConsolePage() {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || "Failed to update plan configuration");
+      if (!res.ok) throw new Error(json?.detail ? `${json.error} (${json.detail})` : json?.error || "Failed to update plan configuration");
       setPlans((prev) => ({ ...prev, [plan.id]: json.plan }));
+      if (json.configStorage) setConfigStorage(json.configStorage);
       setStatusBanner({ type: "ok", message: `Updated '${plan.displayName}' entitlements server-side.` });
     } catch (err: any) {
       setStatusBanner({ type: "err", message: err?.message || "Plan update failed" });
@@ -237,6 +253,26 @@ export default function AdminConsolePage() {
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2.5">
           <Lock className="w-4 h-4 text-amber-400 shrink-0" />
           <span>{authError} Sign in as an organization owner/admin to view and modify server configuration.</span>
+        </div>
+      )}
+
+      {configStorage && (
+        <div
+          className={`p-3 rounded-xl text-xs flex items-center justify-between gap-3 border ${
+            configStorage.durable && configStorage.ready
+              ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-200"
+              : configStorage.durable && !configStorage.ready
+                ? "bg-rose-500/10 border-rose-500/20 text-rose-200"
+                : "bg-amber-500/10 border-amber-500/20 text-amber-200"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Config Storage ({configStorage.backend}):</strong>{" "}
+              {configStorage.warning || "Shared Supabase persistence is active and synced across instances."}
+            </span>
+          </div>
         </div>
       )}
 
@@ -543,6 +579,37 @@ export default function AdminConsolePage() {
                   <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
                     Web Research: Guaranteed
                   </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-[11px] pt-1 border-t border-white/5">
+                  <label className="inline-flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(plan.agentEnabled)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setPlans((prev) => ({
+                          ...prev,
+                          [plan.id]: { ...prev[plan.id], agentEnabled: checked },
+                        }));
+                      }}
+                    />
+                    <span>Agent Workflows Enabled</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(plan.supportsTeams)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setPlans((prev) => ({
+                          ...prev,
+                          [plan.id]: { ...prev[plan.id], supportsTeams: checked },
+                        }));
+                      }}
+                    />
+                    <span>Teams &amp; Organization Support</span>
+                  </label>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5 text-xs pt-2 border-t border-white/5">

@@ -5,6 +5,7 @@ import { ProviderStatusService } from "@/lib/ai/provider-status";
 import { HuggingFaceImageAdapter } from "@/lib/ai/creative/huggingface-image-adapter";
 import { HuggingFaceMusicAdapter } from "@/lib/ai/creative/huggingface-music-adapter";
 import { MusicProviderAdapter } from "@/lib/ai/creative/music-provider-adapter";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 export async function GET(req: NextRequest) {
   // Validate API key with models:read scope
@@ -15,6 +16,25 @@ export async function GET(req: NextRequest) {
 
   const { context } = auth;
   const endpoint = "/api/v1/models";
+
+  try {
+    await ensureFreshAdminConfig();
+  } catch (error) {
+    if (isAdminConfigStorageError(error)) {
+      recordRequestUsage(context, endpoint, 503, 0);
+      return NextResponse.json(
+        {
+          error: {
+            message: error.message,
+            type: "server_error",
+            code: error.code,
+          },
+        },
+        { status: 503, headers: auth.headers }
+      );
+    }
+    throw error;
+  }
 
   // Check actual runtime provider configuration (never treating placeholders as configured)
   const configuredProviders = ProviderStatusService.getConfiguredProviders();
@@ -126,15 +146,15 @@ export async function GET(req: NextRequest) {
       owned_by: "Black Forest Labs (routed via Hugging Face ZeroGPU)",
       routed_by: "Direct Adapter" as const,
       inference_status:
-        isHfConfigured && Boolean(ModelRegistry.getExternalModel("huggingface:flux-schnell"))
+        isHfConfigured && Boolean(ModelRegistry.getEffectiveModel("huggingface:flux-schnell"))
           ? "available"
           : "not_configured",
       availability_status:
-        isHfConfigured && Boolean(ModelRegistry.getExternalModel("huggingface:flux-schnell"))
+        isHfConfigured && Boolean(ModelRegistry.getEffectiveModel("huggingface:flux-schnell"))
           ? "available"
           : "not_configured",
       is_configured:
-        isHfConfigured && Boolean(ModelRegistry.getExternalModel("huggingface:flux-schnell")),
+        isHfConfigured && Boolean(ModelRegistry.getEffectiveModel("huggingface:flux-schnell")),
       is_sandbox_only: false,
       type: "image",
       description:

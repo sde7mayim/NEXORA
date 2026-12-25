@@ -20,6 +20,7 @@ import { AudioCreativeService } from "@/lib/ai/creative/audio-service";
 import { VideoCreativeService } from "@/lib/ai/creative/video-service";
 import { CreativeArtifact, CreativeArtifactType } from "@/lib/ai/creative/creative-types";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 const ChatRequestSchema = z.object({
   modelSelectionId: z.string().min(1),
@@ -69,12 +70,15 @@ const ChatRequestSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  let activeReservationId: string | null = null;
   try {
     // 0. Enforce server-side authentication
     const auth = await resolveServerAuth(req, { requireAuth: true });
     if (!auth.isAuthenticated || auth.errorResponse) {
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    await ensureFreshAdminConfig();
 
     const json = await req.json();
     const parsed = ChatRequestSchema.safeParse(json);
@@ -150,7 +154,13 @@ export async function POST(req: NextRequest) {
         ),
       });
       if (!capabilityCheck.valid) {
-        return NextResponse.json({ error: capabilityCheck.reason }, { status: 400 });
+        return NextResponse.json(
+          {
+            error: capabilityCheck.reason,
+            ...(capabilityCheck.code ? { code: capabilityCheck.code } : {}),
+          },
+          { status: capabilityCheck.status || 400 }
+        );
       }
     }
 
@@ -167,6 +177,7 @@ export async function POST(req: NextRequest) {
     let reservationId: string;
     try {
       reservationId = await EntitlementEngine.reserveQuota(userId, "message", { planTier });
+      activeReservationId = reservationId;
     } catch (quotaErr) {
       return NextResponse.json(
         { error: (quotaErr as Error).message || "Quota limit exceeded." },
@@ -831,6 +842,9 @@ CORE RESPONSE GUIDELINES:
       },
     });
 
+    // Stream owns reservation reconciliation/release once returned
+    activeReservationId = null;
+
     return new Response(readable, {
       headers: {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -839,9 +853,29 @@ CORE RESPONSE GUIDELINES:
       },
     });
   } catch (error) {
+    if (activeReservationId) {
+      await EntitlementEngine.releaseReservation(activeReservationId).catch(() => {});
+    }
+    if (isAdminConfigStorageError(error)) {
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: 503 }
+      );
+    }
+    const message = error instanceof Error ? error.message : "Internal server error";
+    const status =
+      message.includes("[MODEL_DISABLED]") ||
+      message.includes("[PLAN_POLICY_RESTRICTION]") ||
+      message.includes("[WORKSPACE_POLICY_RESTRICTION]") ||
+      message.includes("[SPEND_LIMIT_EXCEEDED]") ||
+      message.includes("requires a Pro")
+        ? 403
+        : message.includes("[PROVIDER_NOT_CONFIGURED]")
+          ? 503
+          : 500;
     return NextResponse.json(
-      { error: (error as Error).message || "Internal server error" },
-      { status: 500 }
+      { error: message },
+      { status }
     );
   }
 }

@@ -4,6 +4,7 @@ import { WebResearchService } from "@/lib/research/search-adapter";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { PlanTier } from "@/lib/entitlements/types";
 import { resolveServerAuth } from "@/lib/auth/server-auth";
+import { ensureFreshAdminConfig, isAdminConfigStorageError } from "@/lib/admin/model-admin";
 
 const ResearchSchema = z.object({
   query: z.string().min(2).max(500),
@@ -20,6 +21,8 @@ export async function POST(req: NextRequest) {
     if (!auth.isAuthenticated || auth.errorResponse) {
       return auth.errorResponse || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    await ensureFreshAdminConfig();
 
     const json = await req.json();
     const parsed = ResearchSchema.safeParse(json);
@@ -86,6 +89,9 @@ export async function POST(req: NextRequest) {
       provider: research.provider,
     });
   } catch (err) {
+    if (isAdminConfigStorageError(err)) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 503 });
+    }
     return NextResponse.json(
       { error: (err as Error).message || "Web research failed" },
       { status: 500 }

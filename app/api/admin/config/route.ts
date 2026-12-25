@@ -8,6 +8,8 @@ import {
   saveModelOverride,
   savePlanOverride,
   getAdminConfigStorageStatus,
+  runSerializedAdminMutation,
+  isAdminConfigStorageError,
 } from "@/lib/admin/model-admin";
 import { EntitlementEngine } from "@/lib/entitlements/engine";
 import { ProviderStatusService } from "@/lib/ai/provider-status";
@@ -132,103 +134,103 @@ export async function PATCH(req: NextRequest) {
   }
 
   try {
-    await loadPersistedAdminConfig({ force: true });
+    return await runSerializedAdminMutation(async () => {
+      await loadPersistedAdminConfig({ force: true });
 
-    if (parsed.data.action === "update_model") {
-      const targetModelId = parsed.data.modelId;
-      ModelRegistry.updateModelConfig(
-        targetModelId,
-        parsed.data.patch,
-        auth.email || auth.userId
-      );
-      const persistenceBackend = await saveModelOverride(targetModelId);
-      const updatedModel = ModelAdminService.listModelsForAdmin().find(
-        (m) => m.id === targetModelId
-      );
+      if (parsed.data.action === "update_model") {
+        const targetModelId = parsed.data.modelId;
+        ModelRegistry.updateModelConfig(
+          targetModelId,
+          parsed.data.patch,
+          auth.email || auth.userId
+        );
+        const persistenceBackend = await saveModelOverride(targetModelId);
+        const updatedModel = ModelAdminService.listModelsForAdmin().find(
+          (m) => m.id === targetModelId
+        );
 
-      if (!updatedModel) {
-        return NextResponse.json({ error: "Unknown model ID." }, { status: 404 });
+        if (!updatedModel) {
+          return NextResponse.json({ error: "Unknown model ID." }, { status: 404 });
+        }
+
+        AuditLogger.log({
+          orgId: auth.orgId || "system",
+          actorId: auth.userId,
+          actorEmail: auth.email || "admin",
+          action: "model.updated",
+          targetType: "model",
+          targetId: updatedModel.id,
+          details: {
+            status: updatedModel.status,
+            planEligibility: updatedModel.planEligibility,
+            timeoutMs: updatedModel.reliability?.timeoutMs,
+            maxRetries: updatedModel.reliability?.maxRetries,
+            persistenceBackend,
+          },
+          ipAddress: "server",
+        });
+
+        return NextResponse.json({
+          success: true,
+          model: updatedModel,
+          configStorage: getAdminConfigStorageStatus(),
+        });
       }
 
+      if (parsed.data.action === "update_plan") {
+        const updatedPlan = EntitlementEngine.updatePlanConfig(
+          parsed.data.planTier,
+          parsed.data.patch
+        );
+        const persistenceBackend = await savePlanOverride(
+          parsed.data.planTier,
+          auth.email || auth.userId
+        );
+
+        AuditLogger.log({
+          orgId: auth.orgId || "system",
+          actorId: auth.userId,
+          actorEmail: auth.email || "admin",
+          action: "plan.updated",
+          targetType: "plan",
+          targetId: updatedPlan.id,
+          details: {
+            dailyMessageLimit: updatedPlan.dailyMessageLimit,
+            monthlyMessageLimit: updatedPlan.monthlyMessageLimit,
+            maxFileSizeMB: updatedPlan.maxFileSizeMB,
+            maxContextTokens: updatedPlan.maxContextTokens,
+            persistenceBackend,
+          },
+          ipAddress: "server",
+        });
+
+        return NextResponse.json({
+          success: true,
+          plan: updatedPlan,
+          configStorage: getAdminConfigStorageStatus(),
+        });
+      }
+
+      CircuitBreaker.reset(parsed.data.providerKey);
       AuditLogger.log({
         orgId: auth.orgId || "system",
         actorId: auth.userId,
         actorEmail: auth.email || "admin",
-        action: "model.updated",
-        targetType: "model",
-        targetId: updatedModel.id,
-        details: {
-          status: updatedModel.status,
-          planEligibility: updatedModel.planEligibility,
-          timeoutMs: updatedModel.reliability?.timeoutMs,
-          maxRetries: updatedModel.reliability?.maxRetries,
-          persistenceBackend,
-        },
+        action: "circuit.reset",
+        targetType: "provider",
+        targetId: parsed.data.providerKey,
+        details: {},
         ipAddress: "server",
       });
 
       return NextResponse.json({
         success: true,
-        model: updatedModel,
+        circuits: CircuitBreaker.getAllStatuses(),
         configStorage: getAdminConfigStorageStatus(),
       });
-    }
-
-    if (parsed.data.action === "update_plan") {
-      const updatedPlan = EntitlementEngine.updatePlanConfig(
-        parsed.data.planTier,
-        parsed.data.patch
-      );
-      const persistenceBackend = await savePlanOverride(parsed.data.planTier);
-
-      AuditLogger.log({
-        orgId: auth.orgId || "system",
-        actorId: auth.userId,
-        actorEmail: auth.email || "admin",
-        action: "plan.updated",
-        targetType: "plan",
-        targetId: updatedPlan.id,
-        details: {
-          dailyMessageLimit: updatedPlan.dailyMessageLimit,
-          monthlyMessageLimit: updatedPlan.monthlyMessageLimit,
-          maxFileSizeMB: updatedPlan.maxFileSizeMB,
-          maxContextTokens: updatedPlan.maxContextTokens,
-          persistenceBackend,
-        },
-        ipAddress: "server",
-      });
-
-      return NextResponse.json({
-        success: true,
-        plan: updatedPlan,
-        configStorage: getAdminConfigStorageStatus(),
-      });
-    }
-
-    CircuitBreaker.reset(parsed.data.providerKey);
-    AuditLogger.log({
-      orgId: auth.orgId || "system",
-      actorId: auth.userId,
-      actorEmail: auth.email || "admin",
-      action: "circuit.reset",
-      targetType: "provider",
-      targetId: parsed.data.providerKey,
-      details: {},
-      ipAddress: "server",
-    });
-
-    return NextResponse.json({
-      success: true,
-      circuits: CircuitBreaker.getAllStatuses(),
-      configStorage: getAdminConfigStorageStatus(),
     });
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes("persist shared") ||
-        error.message.includes("load shared") ||
-        error.message.includes("Supabase"))
-    ) {
+    if (isAdminConfigStorageError(error)) {
       return storageUnavailable(error);
     }
     return NextResponse.json(
